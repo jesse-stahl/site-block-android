@@ -73,11 +73,6 @@ class UsageMeter(initial: UsageLedger = UsageLedger()) {
         else -> false
     }
 
-    /** Forgets which hours were uploaded, so they are all sent again (to a new Firebase project). */
-    fun forgetUploads() {
-        ledger = ledger.copy(uploadedRevision = emptyMap())
-    }
-
     /**
      * Adds [seconds] to [packageId] and, when a browser showed a site, to its host. The host (even a full address)
      * is reduced with Domain.normalize; anything that isn't a valid id or domain is dropped, and nothing counts while

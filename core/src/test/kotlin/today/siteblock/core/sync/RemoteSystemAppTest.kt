@@ -102,6 +102,28 @@ class RemoteSystemAppTest {
         assertFalse(check("com.instagram.android"))
     }
 
+    @Test fun keyboardsAndTheDefaultSmsAndPhoneAppsCantBeBlockedRemotely() {
+        // A third-party keyboard is a user app, but blocking it could leave no way to type the PIN.
+        val check = ProtectedAppCheck(
+            isSystemApp = { false },
+            homeApps = { setOf("com.sec.android.app.launcher") },
+            essentialApps = { setOf("com.touchtype.swiftkey", "com.textra", "com.truecaller") },
+        )
+        for (pkg in listOf("com.touchtype.swiftkey", "com.textra", "com.truecaller")) assertTrue(pkg, check(pkg))
+        assertFalse(check("com.instagram.android"))
+        val g = GateController(BlockList(blockingOn = true), 1) {}
+        val remote = GateStrengthenTarget(g, { 0L }, check)
+        assertFalse(remote.remoteAddApp("com.touchtype.swiftkey"))
+        assertTrue("com.touchtype.swiftkey" !in g.enforcement(0).appPackages)
+        val keyboard = BlockTarget(BlockTarget.Kind.APP, "com.touchtype.swiftkey")
+        assertFalse(remote.remoteAddFocusWindow(FocusWindowSpec("f0", "p", listOf(keyboard), wall0, wall0 + 3_600_000)))
+        // A lookup that fails is protected too.
+        val failing = ProtectedAppCheck(isSystemApp = { false }, homeApps = { emptySet() }, essentialApps = { error("binder died") })
+        assertTrue(failing("com.instagram.android"))
+        // Local blocks keep the normal rules.
+        assertTrue(g.addApp("com.touchtype.swiftkey", "SwiftKey", ItemSource.MANUAL_APP))
+    }
+
     @Test fun credentialAndBiometricPromptsCantBeBlockedRemotely() {
         val prompts = listOf(
             "com.samsung.android.biometrics.app.setting", "com.android.systemui", "com.google.android.gms",

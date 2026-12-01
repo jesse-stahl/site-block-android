@@ -36,10 +36,27 @@ class GateFocusTest {
         assertEquals(Enforcement.OFF, g.enforcement(hour))
     }
 
+    @Test fun aScheduledWindowGuardsTheUninstallAndAdminScreensBeforeItStarts() {
+        val g = gate()
+        assertTrue(g.addFocusWindow(spec(start = 2 * hour), 1_000))
+        val e = g.enforcement(2_000)
+        assertFalse(e.enforcing)
+        assertTrue(e.appPackages.isEmpty() && !e.filterActive)
+        assertFalse(g.canChangeSettings)
+        // The settings guard is on while any window is listed, so it can't be unhooked before the window starts.
+        assertTrue(e.guardActive)
+        assertEquals(GuardRules.Verdict.BOUNCE, GuardRules.verdict("com.android.settings", listOf("SiteBlock", "Uninstall", "Force stop"), e))
+        assertEquals(GuardRules.Verdict.BOUNCE, GuardRules.verdict("com.android.settings", listOf("SiteBlock", "Deactivate this device admin app"), e))
+        assertTrue(g.enforcement(1_000 + 2 * hour).guardActive)
+        // Once it is over the guard follows blocking again (off), even before a tick drops it from the list.
+        assertFalse(g.enforcement(1_000 + 3 * hour).guardActive)
+    }
+
     @Test fun aWindowStartsOnTime() {
         val g = gate()
         g.addFocusWindow(spec(start = 30 * min), 0)
-        assertEquals(Enforcement.OFF, g.enforcement(0))
+        // Nothing is blocked yet; only the settings guard is on.
+        assertEquals(Enforcement.OFF.copy(focusListed = true), g.enforcement(0))
         assertTrue(g.enforcement(30 * min).focusActive)
     }
 

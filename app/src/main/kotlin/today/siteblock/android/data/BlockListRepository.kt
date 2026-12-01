@@ -176,12 +176,6 @@ class BlockListRepository(
         if (usage.follow(signedIn, wallClock())) saveUsage()
     }
 
-    /** Another Firebase project: send every kept hour again. */
-    fun forgetUsageUploads() {
-        usage.forgetUploads()
-        saveUsage()
-    }
-
     /** Adds [seconds] of foreground use of [packageId] and, for a browser, of the site in its address bar. */
     fun recordUsage(packageId: String, host: String?, seconds: Int) {
         if (!usage.record(packageId, host, seconds, wallClock())) return

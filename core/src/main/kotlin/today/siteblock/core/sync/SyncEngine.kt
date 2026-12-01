@@ -100,8 +100,8 @@ class SyncEngine(
 
     /**
      * True while the saved state belongs to another Firebase project. Building the engine saves nothing: the switch is
-     * saved by the first pass (which needs a sign-in), so a sign-in that fails leaves sync-state.json as it was. The
-     * caller resets the usage marks when a pass starts while this is true.
+     * saved by the first pass (which needs a sign-in), so a sign-in that fails leaves sync-state.json as it was. Usage
+     * needs nothing here: the sign-in that switches project starts a fresh usage ledger.
      */
     @Volatile
     var projectChanged: Boolean

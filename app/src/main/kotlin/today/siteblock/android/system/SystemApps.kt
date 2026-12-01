@@ -1,15 +1,21 @@
 package today.siteblock.android.system
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.provider.Settings
+import android.provider.Telephony
+import android.telecom.TelecomManager
+import android.view.inputmethod.InputMethodManager
 import today.siteblock.core.ProtectedAppCheck
 
 /** Packages nell may never block remotely, as this phone reports them (on top of PackageId.remoteNeverBlock). */
 object SystemApps {
     /**
-     * True if [packageName] is installed as a system app (or an updated one), is a home screen app, or can't be found.
+     * True if [packageName] is installed as a system app (or an updated one), is a home screen app, is an enabled or
+     * the default keyboard, is the default SMS or phone app, or can't be found.
      * SiteBlock holds QUERY_ALL_PACKAGES, so "not found" means not installed; it still fails closed (see
      * ProtectedAppCheck), so nell can't block an app before it is installed.
      */
@@ -29,6 +35,15 @@ object SystemApps {
             homeApps = {
                 val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
                 pm.queryIntentActivities(home, 0).map { it.activityInfo.packageName }.toSet()
+            },
+            essentialApps = {
+                val keyboards = context.getSystemService(InputMethodManager::class.java)
+                    ?.enabledInputMethodList.orEmpty().map { it.packageName }
+                val defaultKeyboard = Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+                    ?.let { ComponentName.unflattenFromString(it)?.packageName }
+                val sms = Telephony.Sms.getDefaultSmsPackage(context)
+                val dialer = context.getSystemService(TelecomManager::class.java)?.defaultDialerPackage
+                (keyboards + listOfNotNull(defaultKeyboard, sms, dialer)).toSet()
             },
         )
     }

@@ -110,13 +110,16 @@ class UsageMeterTest {
         assertEquals(UsageLedger(), m.ledger)
     }
 
-    @Test fun forgettingUploadsSendsEveryHourAgain() {
+    @Test fun aNewSignInStartsAFreshLedgerSoNothingIsResent() {
+        // Switching Firebase project signs in again: sent and unsent hours alike are gone, never sent to the new one.
         val m = signedIn()
-        m.record("com.android.chrome", null, 5, t0)
+        m.record("com.android.chrome", null, 5, t0 - 3_600_000)
         m.markUploaded(m.pendingUploads(t0))
-        assertTrue(m.pendingUploads(t0).isEmpty())
-        m.forgetUploads()
+        m.record("com.android.chrome", null, 5, t0)
         assertEquals(listOf("2026-12-01T12"), m.pendingUploads(t0).map { it.hour })
+        m.startCollecting(t0 + 60_000)
+        assertTrue(m.pendingUploads(t0 + 60_000).isEmpty())
+        assertEquals(UsageLedger(collectingSince = t0 + 60_000), m.ledger)
     }
 
     @Test fun savesAndLoadsAndNeverThrowsOnJunk() {

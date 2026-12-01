@@ -36,10 +36,10 @@ data class UiState(
     /** Per window: protected time until it starts (not started yet) or until it ends (on now). */
     val focusRemainingMs: Map<String, Long> = emptyMap(),
 ) {
-    /** Why blocking (or a focus window) is on but not fully enforced. Empty when fully enforced or nothing is enforced. Never lie about status. */
+    /** Why blocking (or a focus window, also one still to come) is on but not fully enforced. Empty when fully enforced or nothing is guarded. Never lie about status. */
     val enforcementGaps: List<String>
         get() {
-            if (!enforcement.enforcing) return emptyList()
+            if (!enforcement.guardActive) return emptyList()
             val gaps = mutableListOf<String>()
             if (!runtime.accessibilityConnected) {
                 gaps += "App blocking and settings protection are off. Turn on SiteBlock in Settings → Accessibility → Installed apps."

@@ -15,12 +15,17 @@ data class Enforcement(
     val vpnExemptPackages: Set<String> = emptySet(),
     /** A focus window from nell is blocking right now. */
     val focusActive: Boolean = false,
+    /** A focus window from nell is listed and not over: blocking now or still to come. */
+    val focusListed: Boolean = focusActive,
 ) {
     /** Something is enforced: the block list, a focus window, or both. */
     val enforcing: Boolean get() = blockingOn || focusActive
 
-    /** The settings guard runs whenever anything is enforced. */
-    val guardActive: Boolean get() = enforcing
+    /**
+     * The settings guard runs whenever anything is enforced, and also while a focus window is only scheduled, so
+     * SiteBlock can't be uninstalled or unhooked (accessibility, device admin) before the window starts.
+     */
+    val guardActive: Boolean get() = blockingOn || focusActive || focusListed
 
     /** VPN / Private DNS screens are guarded only while the web filter is actually running. */
     val guardNetworkSettings: Boolean get() = filterActive
@@ -49,7 +54,8 @@ object EnforcementPolicy {
      */
     fun compute(list: BlockList, now: Long, bootCount: Int): Enforcement {
         val focus = activeFocus(list, now, bootCount)
-        if (!list.blockingOn && focus.isEmpty()) return Enforcement.OFF
+        val listed = list.focusWindows.any { !it.isOver(now, bootCount) }
+        if (!list.blockingOn && focus.isEmpty()) return if (listed) Enforcement.OFF.copy(focusListed = true) else Enforcement.OFF
         val active = if (list.blockingOn) list.activeItems() else emptyList()
         val focusTargets = focus.flatMap { it.targets }
         val focusDomains = focusTargets.filter { it.kind == BlockTarget.Kind.DOMAIN }.map { it.value }.filter { Domain.isRemotelyBlockable(it) }
@@ -65,6 +71,7 @@ object EnforcementPolicy {
             filterPaused = paused,
             vpnExemptPackages = if (filterActive) list.whitelist.map { it.packageId }.toSet() else emptySet(),
             focusActive = focus.isNotEmpty(),
+            focusListed = listed,
         )
     }
 }

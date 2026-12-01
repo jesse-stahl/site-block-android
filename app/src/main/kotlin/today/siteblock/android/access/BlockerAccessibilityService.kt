@@ -49,7 +49,8 @@ class BlockerAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString() ?: return
         if (pkg == packageName) return
         val enforcement = repository.enforcement.value
-        if (!enforcement.enforcing) return
+        // The guard can be on while nothing is blocked (a focus window still to come); appPackages is empty then.
+        if (!enforcement.guardActive) return
 
         if (pkg in enforcement.appPackages) {
             // With notificationTimeout > 0 the system keeps only the latest pending event per type,
@@ -75,7 +76,7 @@ class BlockerAccessibilityService : AccessibilityService() {
     /** Inspect whatever window is active now (not the event's, which may be stale). */
     private fun guardCheck() {
         val enforcement = repository.enforcement.value
-        if (!enforcement.enforcing) return
+        if (!enforcement.guardActive) return
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString() ?: return
         if (pkg !in GuardRules.guardedPackages) return
@@ -95,7 +96,7 @@ class BlockerAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         repository.setAccessibilityConnected(false)
-        if (repository.enforcement.value.enforcing) {
+        if (repository.enforcement.value.guardActive) {
             Notifier.showProblem(
                 this,
                 Notifier.ID_ACCESSIBILITY,

@@ -7,9 +7,9 @@ import today.siteblock.core.sync.StrengthenOnlyTarget
 /**
  * The synced-command view of a GateController: only strengthen actions (add, resume, turn on, schedule a focus
  * window, re-anchor focus windows later). [monoClock] is the monotonic clock the gate uses. [isProtectedApp] is true
- * for packages installed as system apps, for home screen apps and for packages the phone can't see (see
- * ProtectedAppCheck): nell may not block those (nor PackageId.remoteNeverBlock), so it can never lock Jesse out of the
- * gate or the phone. Nor may it block a site the sync needs (Domain.isRemotelyBlockable). Refused targets are acked
+ * for packages installed as system apps, for home screen apps, keyboards and the default SMS and phone apps, and for
+ * packages the phone can't see (see ProtectedAppCheck): nell may not block those (nor PackageId.remoteNeverBlock), so
+ * it can never lock Jesse out of the gate or the phone. Nor may it block a site the sync needs (Domain.isRemotelyBlockable). Refused targets are acked
  * "ignored".
  */
 class GateStrengthenTarget(

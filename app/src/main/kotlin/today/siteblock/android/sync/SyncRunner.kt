@@ -164,8 +164,6 @@ class SyncRunner(context: Context, private val repository: BlockListRepository) 
             }
             // Signed in by an older version: counting starts now (never from before).
             repository.followSyncSignIn(true)
-            // Another project than the saved state's: its usage is new, so every kept hour goes up again.
-            if (engine.projectChanged) repository.forgetUsageUploads()
             _status.value = _status.value.copy(busy = true, signedIn = true)
             try {
                 val uploads = if (forceUsage || engine.usageDue()) repository.pendingUsageUploads() else null
