@@ -2,6 +2,7 @@ package today.siteblock.android
 
 import android.app.Application
 import android.content.Context
+import today.siteblock.android.boot.BootReceiver
 import today.siteblock.android.data.BlockListRepository
 import today.siteblock.android.sync.SyncRunner
 import today.siteblock.android.system.Notifier
@@ -17,6 +18,7 @@ class SiteBlockApp : Application() {
         Notifier.ensureChannel(this)
         repository = BlockListRepository(this)
         repository.start()
+        BootReceiver.registerForShutdown(this)
         sync = SyncRunner(this, repository)
         sync.start()
     }

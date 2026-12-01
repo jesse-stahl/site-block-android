@@ -22,7 +22,10 @@ data class UsageLedger(
     val hours: Map<String, UsageBucket> = emptyMap(),
     /** Hour key → the revision last uploaded. */
     val uploadedRevision: Map<String, Int> = emptyMap(),
-    /** Wall-clock ms of the nell sync sign-in this ledger counts from; null = signed out, nothing is counted. */
+    /**
+     * Wall-clock ms of the nell sync sign-in this ledger counts from (shown only; never compared with a sample's time);
+     * null = signed out, nothing is counted.
+     */
     val collectingSince: Long? = null,
 )
 
@@ -37,8 +40,10 @@ object HourKey {
 
 /**
  * Totals foreground time per hour, only while signed in to nell sync. Only valid package names and normalized domains
- * are ever stored, so nothing else can be uploaded. Signing in starts an empty ledger (nothing from before a sign-in is
- * ever uploaded); signing out deletes everything not yet sent. Not thread-safe: the app uses it on the main thread.
+ * are ever stored, so nothing else can be uploaded. The session boundary is the ledger itself, not the wall clock:
+ * signing in starts an empty ledger and samples are only recorded live while signed in, so nothing from before a
+ * sign-in is ever uploaded, and a clock set back after a sign-in doesn't drop use. Signing out deletes everything not
+ * yet sent. Not thread-safe: the app uses it on the main thread.
  */
 class UsageMeter(initial: UsageLedger = UsageLedger()) {
     var ledger: UsageLedger = initial
@@ -76,11 +81,10 @@ class UsageMeter(initial: UsageLedger = UsageLedger()) {
     /**
      * Adds [seconds] to [packageId] and, when a browser showed a site, to its host. The host (even a full address)
      * is reduced with Domain.normalize; anything that isn't a valid id or domain is dropped, and nothing counts while
-     * signed out or for an hour before the sign-in. True if anything counted.
+     * signed out. [wallMs] only picks the hour it is filed under. True if anything counted.
      */
     fun record(packageId: String?, host: String?, seconds: Int, wallMs: Long): Boolean {
-        val since = ledger.collectingSince ?: return false
-        if (seconds <= 0 || HourKey.of(wallMs) < HourKey.of(since)) return false
+        if (ledger.collectingSince == null || seconds <= 0) return false
         val app = packageId?.takeIf { PackageId.normalize(it) == it && it !in IGNORED_APPS }
         val domain = host?.let { Domain.normalize(it) }
         if (app == null && domain == null) return false
@@ -96,12 +100,12 @@ class UsageMeter(initial: UsageLedger = UsageLedger()) {
     }
 
     /**
-     * Hours within the last week, from the sign-in's hour on, that changed since their last upload, oldest first,
-     * capped to the top entries. Nothing while signed out.
+     * Hours within the last week that changed since their last upload, oldest first, capped to the top entries.
+     * Nothing while signed out.
      */
     fun pendingUploads(wallNow: Long): List<UsageUpload> {
-        val since = ledger.collectingSince ?: return emptyList()
-        val cutoff = maxOf(HourKey.of(wallNow - RETENTION_MS), HourKey.of(since))
+        if (ledger.collectingSince == null) return emptyList()
+        val cutoff = HourKey.of(wallNow - RETENTION_MS)
         return ledger.hours.keys.sorted().mapNotNull { key ->
             val bucket = ledger.hours[key] ?: return@mapNotNull null
             if (key < cutoff || bucket.revision <= (ledger.uploadedRevision[key] ?: 0)) null

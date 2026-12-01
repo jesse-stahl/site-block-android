@@ -6,9 +6,11 @@ import today.siteblock.core.sync.StrengthenOnlyTarget
 
 /**
  * The synced-command view of a GateController: only strengthen actions (add, resume, turn on, schedule a focus
- * window). [monoClock] is the monotonic clock the gate uses. [isProtectedApp] is true for packages installed as system
- * apps and for home screen apps: nell may not block those (nor PackageId.remoteNeverBlock), so it can never lock Jesse
- * out of the gate or the phone. Refused targets are acked "ignored".
+ * window, re-anchor focus windows later). [monoClock] is the monotonic clock the gate uses. [isProtectedApp] is true
+ * for packages installed as system apps, for home screen apps and for packages the phone can't see (see
+ * ProtectedAppCheck): nell may not block those (nor PackageId.remoteNeverBlock), so it can never lock Jesse out of the
+ * gate or the phone. Nor may it block a site the sync needs (Domain.isRemotelyBlockable). Refused targets are acked
+ * "ignored".
  */
 class GateStrengthenTarget(
     private val gate: GateController,
@@ -17,7 +19,7 @@ class GateStrengthenTarget(
 ) : StrengthenOnlyTarget {
 
     override fun remoteAddDomain(host: String): Boolean {
-        if (Domain.normalize(host) != host) return false
+        if (Domain.normalize(host) != host || !Domain.isRemotelyBlockable(host)) return false
         val existing = gate.list.items.firstOrNull { host in it.domains }
         if (existing != null) {
             if (gate.list.isPaused(existing.id)) gate.resume(existing.id)
@@ -42,12 +44,16 @@ class GateStrengthenTarget(
         return gate.list.blockingOn
     }
 
-    /** System and home screen apps are dropped from the window; with no target left it is refused. */
+    /** Protected apps and sites are dropped from the window; with no target left it is refused. */
     override fun remoteAddFocusWindow(spec: FocusWindowSpec): Boolean {
-        val targets = spec.targets.filter { it.kind == BlockTarget.Kind.DOMAIN || mayBlock(it.value) }
+        val targets = spec.targets.filter {
+            if (it.kind == BlockTarget.Kind.DOMAIN) Domain.isRemotelyBlockable(it.value) else mayBlock(it.value)
+        }
         if (targets.isEmpty()) return false
         return gate.addFocusWindow(spec.copy(targets = targets), monoClock())
     }
+
+    override fun remoteReanchorFocus(serverNowMs: Long): Boolean = gate.reanchorFocus(serverNowMs, monoClock())
 
     private fun mayBlock(packageId: String): Boolean =
         PackageId.normalize(packageId) == packageId && PackageId.isRemotelyBlockable(packageId) && !isProtectedApp(packageId)

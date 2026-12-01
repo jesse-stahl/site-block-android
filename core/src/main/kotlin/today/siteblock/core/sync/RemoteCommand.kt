@@ -51,6 +51,8 @@ data class ParsedCommand(val id: String, val createdAt: Long, val decision: Comm
 object CommandParser {
     const val DEVICE_ID = "android"
     const val MAX_FOCUS_MS = 12 * 3_600_000L
+    /** A focus window may start at most 7 days ahead of the server's time (or, without one, of its createdAt). */
+    const val MAX_FOCUS_LEAD_MS = 7 * 86_400_000L
     const val MAX_FOCUS_TARGETS = 200
 
     /**
@@ -84,6 +86,7 @@ object CommandParser {
         // Over only by the server's clock, or (without one) if nell created it after its end. Never by the phone's clock.
         val created = createdAt.takeIf { it > 0 } ?: start
         if (end <= (serverNowMs ?: created)) return ignore("already over")
+        if (start - (serverNowMs ?: created) > MAX_FOCUS_LEAD_MS) return ignore("starts more than 7 days ahead")
         val raw = fields["targets"]?.asList.orEmpty()
         if (raw.size > MAX_FOCUS_TARGETS) return ignore("too many targets")
         val targets = raw.mapNotNull { v -> v.asMap?.let { target(it) } }
@@ -93,11 +96,14 @@ object CommandParser {
         return decided(CommandDecision.Apply(RemoteCommand.StartFocus(FocusWindowSpec(id, template, targets, start, end, created, serverNowMs))))
     }
 
-    /** A target nell may set: a canonical domain, or a valid package name that isn't a system package (see PackageId). */
+    /**
+     * A target nell may set: a canonical domain the sync doesn't depend on (see Domain.isRemotelyBlockable), or a valid
+     * package name that isn't a system package (see PackageId).
+     */
     fun target(map: Map<String, FsValue>): BlockTarget? {
         val value = map["value"]?.asString ?: return null
         return when (map["kind"]?.asString) {
-            "domain" -> if (Domain.normalize(value) == value) BlockTarget(BlockTarget.Kind.DOMAIN, value) else null
+            "domain" -> if (Domain.normalize(value) == value && Domain.isRemotelyBlockable(value)) BlockTarget(BlockTarget.Kind.DOMAIN, value) else null
             "app" -> if (PackageId.normalize(value) == value && PackageId.isRemotelyBlockable(value)) BlockTarget(BlockTarget.Kind.APP, value) else null
             else -> null
         }

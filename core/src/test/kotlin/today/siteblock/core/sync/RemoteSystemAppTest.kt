@@ -10,6 +10,7 @@ import today.siteblock.core.GateController
 import today.siteblock.core.GateStrengthenTarget
 import today.siteblock.core.ItemSource
 import today.siteblock.core.PackageId
+import today.siteblock.core.ProtectedAppCheck
 
 /** nell may never block a package that could lock Jesse out of the gate or the phone. */
 class RemoteSystemAppTest {
@@ -75,5 +76,40 @@ class RemoteSystemAppTest {
         val e = EnforcementPolicy.compute(list, 0, 1)
         assertTrue(e.focusActive)
         assertTrue(e.appPackages.isEmpty())
+    }
+
+    @Test fun anAppThePhoneCantSeeIsProtected() {
+        // Not installed, or hidden from SiteBlock: fail closed.
+        val hidden = ProtectedAppCheck(isSystemApp = { null }, homeApps = { emptySet() })
+        assertTrue(hidden("com.oem.hidden.keyguard"))
+        val g = GateController(BlockList(), 1) {}
+        val remote = GateStrengthenTarget(g, monoClock = { 0L }, isProtectedApp = hidden)
+        assertFalse(remote.remoteAddApp("com.instagram.android"))
+        val insta = BlockTarget(BlockTarget.Kind.APP, "com.instagram.android")
+        val x = BlockTarget(BlockTarget.Kind.DOMAIN, "x.com")
+        assertFalse(remote.remoteAddFocusWindow(FocusWindowSpec("f0", "p", listOf(insta), wall0, wall0 + 3_600_000)))
+        assertTrue(remote.remoteAddFocusWindow(FocusWindowSpec("f1", "p", listOf(insta, x), wall0, wall0 + 3_600_000)))
+        assertEquals(listOf(x), g.list.focusWindows.single().targets)
+        assertTrue(g.list.items.isEmpty())
+        // A lookup that fails is protected too.
+        assertTrue(ProtectedAppCheck(isSystemApp = { error("binder died") }, homeApps = { emptySet() })("com.instagram.android"))
+    }
+
+    @Test fun systemAndHomeAppsAreProtectedAndInstalledUserAppsAreNot() {
+        val check = ProtectedAppCheck(isSystemApp = { it == "com.oem.biometric" }, homeApps = { setOf("com.custom.launcher") })
+        assertTrue(check("com.oem.biometric"))
+        assertTrue(check("com.custom.launcher"))
+        assertFalse(check("com.instagram.android"))
+    }
+
+    @Test fun credentialAndBiometricPromptsCantBeBlockedRemotely() {
+        val prompts = listOf(
+            "com.samsung.android.biometrics.app.setting", "com.android.systemui", "com.google.android.gms",
+            "com.android.keychain", "com.android.credentialmanager", "com.samsung.android.authfw",
+            "com.samsung.android.bio.face.service", "com.miui.face", "com.oneplus.faceunlock",
+        )
+        for (pkg in prompts) assertFalse(pkg, PackageId.isRemotelyBlockable(pkg))
+        // Local blocks keep neverBlock only.
+        assertTrue(PackageId.isBlockable("com.android.keychain"))
     }
 }

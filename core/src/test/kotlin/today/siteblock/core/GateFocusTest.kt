@@ -43,7 +43,7 @@ class GateFocusTest {
         assertTrue(g.enforcement(30 * min).focusActive)
     }
 
-    @Test fun everyTickCheckpointsProtectedTime() {
+    @Test fun theFirstTickCheckpointsProtectedTime() {
         val g = gate()
         g.addFocusWindow(spec(), 0)
         g.tick(10 * min)

@@ -36,8 +36,9 @@ object PackageId {
     /**
      * On top of [neverBlock], packages nell may never block remotely (add_block or a focus window), because a remote
      * block on them could lock Jesse out of the gate or the phone: the framework, system UI and keyguard, settings,
-     * Google Play services, and common launchers. The app also refuses any package installed as a system app and any
-     * home screen app (see GateStrengthenTarget). Local blocks keep only [neverBlock].
+     * Google Play services, the credential and biometric prompts the gate's PIN step uses, and common launchers. The
+     * app also refuses any package installed as a system app, any home screen app and any package it can't see (see
+     * ProtectedAppCheck). Local blocks keep only [neverBlock].
      */
     val remoteNeverBlock: Set<String> = neverBlock + setOf(
         "android",
@@ -58,11 +59,21 @@ object PackageId {
         "com.huawei.android.launcher",
         "com.motorola.launcher3",
         "com.sec.android.app.desktoplauncher",
+        // Credential, keyguard and biometric prompts (AOSP and OEM).
+        "com.android.keychain",
+        "com.android.credentialmanager",
+        "com.samsung.android.biometrics.app.setting",
+        "com.samsung.android.authfw",
+        "com.samsung.android.bio.face.service",
+        "com.miui.face",
+        "com.oneplus.faceunlock",
+        "com.motorola.faceunlock",
     )
 
     /** Package families covered by [remoteNeverBlock] (e.g. com.google.android.gms.persistent). */
     private val remoteNeverBlockFamilies = listOf(
         "com.android.systemui", "com.android.settings", "com.google.android.gms", "com.google.android.gsf", "com.android.providers",
+        "com.android.keyguard", "com.samsung.android.biometrics", "com.samsung.android.bio",
     )
 
     /** Trim and validate; returns the ID unchanged in case (Android IDs are case-sensitive) or null. */

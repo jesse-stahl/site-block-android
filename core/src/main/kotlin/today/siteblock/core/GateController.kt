@@ -33,6 +33,9 @@ class GateController(
 
     private var machine = machineFor(list.settings)
 
+    /** Monotonic time of the last focus checkpoint saved in this process; null = none yet (the first tick saves one). */
+    private var lastFocusCheckpoint: Long? = null
+
     /**
      * Timers can change only while blocking is off, no focus window is listed (shortening the wait would cheapen
      * ending one early) and no weaken is mid-countdown.
@@ -58,7 +61,8 @@ class GateController(
 
     /**
      * Accept a focus window from nell. Strengthen: instant. True if it is (now) listed; false if it has no targets,
-     * isn't 0-12 hours long, is already over by the server's time (see FocusWindow.from), or the list is full.
+     * isn't 0-12 hours long, is already over by the server's time, starts more than 7 days ahead (see
+     * FocusWindow.from), or the list is full.
      */
     fun addFocusWindow(spec: FocusWindowSpec, now: Long): Boolean {
         if (list.focusWindows.any { it.id == spec.id }) return true
@@ -104,9 +108,10 @@ class GateController(
     }
 
     /**
-     * Apply due transitions: drop a pending action whose window closed; clear an expired/stale filter pause; checkpoint
-     * every focus window's protected time into the list (so a reboot loses at most one tick) and drop the ones whose
-     * protected time is up (they end by themselves).
+     * Apply due transitions: drop a pending action whose window closed; clear an expired/stale filter pause; drop the
+     * focus windows whose protected time is up (they end by themselves). While a window is listed its protected time
+     * is checkpointed into the list at most once a minute (plus right away after a reboot and whenever one ends), so
+     * the saved file isn't rewritten on every tick. See FocusWindow for what a hard power loss can lose.
      */
     fun tick(now: Long) {
         machine.tick(now)
@@ -115,9 +120,34 @@ class GateController(
             commit(list.copy(filterPause = null))
         }
         if (list.focusWindows.isNotEmpty()) {
-            val kept = list.focusWindows.map { it.checkpoint(now, bootCount) }.filterNot { it.isOver(now, bootCount) }
-            commit(list.copy(focusWindows = kept))
+            val last = lastFocusCheckpoint
+            val due = last == null || now < last || now - last >= CHECKPOINT_INTERVAL_MS
+            val ended = list.focusWindows.any { it.isOver(now, bootCount) }
+            val stale = list.focusWindows.any { it.bootCount != bootCount || it.checkpointMonotonic == null }
+            if (due || ended || stale) checkpointFocus(now)
         }
+    }
+
+    /**
+     * Saves every focus window's protected time now and drops the ones that are over. The app also calls this when
+     * Android announces a shutdown or reboot, so a clean restart loses nothing but the time the phone is off.
+     */
+    fun checkpointFocus(now: Long) {
+        if (list.focusWindows.isEmpty()) return
+        val kept = list.focusWindows.map { it.checkpoint(now, bootCount) }.filterNot { it.isOver(now, bootCount) }
+        commit(list.copy(focusWindows = kept))
+        lastFocusCheckpoint = now
+    }
+
+    /**
+     * After a sync: re-anchors every listed window against the server's time [serverNowMs] (FocusWindow.reanchored).
+     * Strengthen only: an end can move later, never earlier, and a start never moves. True if anything changed.
+     */
+    fun reanchorFocus(serverNowMs: Long, now: Long): Boolean {
+        val next = list.focusWindows.map { it.reanchored(serverNowMs, now, bootCount) }
+        if (next == list.focusWindows) return false
+        commit(list.copy(focusWindows = next))
+        return true
     }
 
     fun canConfirm(now: Long): Boolean = pending != null && machine.canConfirm(now)
@@ -179,4 +209,9 @@ class GateController(
     }
 
     private fun machineFor(s: FrictionSettings) = FrictionMachine(s.waitMillis, s.confirmMillis)
+
+    companion object {
+        /** While a focus window is listed, its protected time is saved at most this often (plus on changes). */
+        const val CHECKPOINT_INTERVAL_MS = 60_000L
+    }
 }

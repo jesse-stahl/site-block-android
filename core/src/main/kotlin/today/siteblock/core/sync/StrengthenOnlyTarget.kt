@@ -13,6 +13,11 @@ interface StrengthenOnlyTarget {
     fun remoteTurnOn(): Boolean
     /** Accept a focus window that ends by itself. True if it is scheduled afterwards. */
     fun remoteAddFocusWindow(spec: FocusWindowSpec): Boolean
+    /**
+     * Re-anchor the listed focus windows against the server's time after a sync. It may only move a window's end
+     * later (see FocusWindow.reanchored). True if anything changed. Does nothing unless the target supports it.
+     */
+    fun remoteReanchorFocus(serverNowMs: Long): Boolean = false
 }
 
 object RemoteApplier {

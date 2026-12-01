@@ -87,7 +87,11 @@ The package shown must be in `GuardRules.guardedPackages` (Samsung uses `com.and
 | 5b.6 | During a window, move the phone's clock forward 5 hours, restart the phone, then set the clock back a day | The window stays on through all of it and ends only after its full length (plus the time the phone was off) |
 | 5b.6a | Set the phone's clock 5 hours fast, then have nell start a 1-hour window | It's applied and runs the full hour |
 | 5b.6b | Have nell start a focus window with blocking off, then tap **Pause web filter…** | The pause goes through the wait and PIN |
-| 5b.6c | Have nell block `com.android.settings`, `com.google.android.gms` or the launcher | Nothing is added; the ack says `ignored` |
+| 5b.6c | Have nell block `com.android.settings`, `com.google.android.gms`, `com.android.keychain` or the launcher | Nothing is added; the ack says `ignored` |
+| 5b.6d | Have nell block `googleapis.com`, then `google.com` | Nothing is added; both acks say `ignored`; sync keeps working |
+| 5b.6e | Block `googleapis.com` by hand with blocking on, then tap Sync now | Sync still works (SiteBlock bypasses its own filter); Chrome can't reach `googleapis.com` |
+| 5b.6f | During a window, power off from the power menu, wait 10 minutes, power on | The window resumes where it was at power-off and runs 10 minutes later than planned |
+| 5b.6g | Set the phone's clock back a day, browse for a minute, wait for a sync | The heartbeat (`lastSeenAt`) updates and the usage hour appears |
 | 5b.7 | Delete a command in the Firebase console | Nothing changes on the phone |
 | 5b.8 | Sign out | `sync-token.bin` is gone (`adb shell run-as today.siteblock.android ls files`) and `usage.json` holds no hours |
 | 5b.9 | Browse while signed out, then sign in and sync | No usage document for the time before the sign-in |

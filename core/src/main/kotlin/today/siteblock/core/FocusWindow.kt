@@ -9,11 +9,19 @@ import today.siteblock.core.sync.FocusWindowSpec
  * A focus window from nell. It blocks its targets on top of the block list and then ends by itself. Ending it early is
  * a weaken action (PendingWeaken.EndFocus).
  *
- * The wall clock never decides anything here. Each window counts its own protected time: SystemClock.elapsedRealtime()
- * (deep sleep included) within one boot, checkpointed into the block list on every tick. After a reboot it resumes
- * from the last checkpoint and the downtime isn't counted. It starts once [startDelayMs] of protected time has passed
- * and is over only after a further [durationMs] (never more than 12 hours), or when it is ended through the gate.
- * Changing the clock, with or without a reboot, therefore can't end, pause or shorten a window.
+ * The phone's wall clock never decides anything here. Each window counts its own protected time:
+ * SystemClock.elapsedRealtime() (deep sleep included) within one boot. Within a boot the stored checkpoint is exact
+ * (elapsed time = [elapsedMs] + now - [checkpointMonotonic]); only a reboot needs a fresh one, so the gate saves a
+ * checkpoint at most once a minute, on every change and when Android announces a shutdown. After a reboot the window
+ * resumes from the last saved checkpoint. Not counted: the time the phone is off, and, after a hard power loss (battery
+ * pulled or dead, a crash reboot, no shutdown broadcast), the time since the last checkpoint: up to a minute while
+ * awake, or the whole span of a deep sleep, since nothing ticks while the phone sleeps. Either way the window runs
+ * that much later, never shorter.
+ *
+ * It starts once [startDelayMs] of protected time has passed and is over only after a further [durationMs] (never
+ * more than 12 hours), or when it is ended through the gate. Each sync re-anchors it against the server's time
+ * ([reanchored]), which can only move its end later. Changing the clock, with or without a reboot, therefore can't
+ * end, pause or shorten a window.
  */
 @Serializable
 data class FocusWindow(
@@ -55,6 +63,19 @@ data class FocusWindow(
         return (if (elapsed < startAt) startAt - elapsed else endAt - elapsed).coerceAtLeast(0)
     }
 
+    /**
+     * Re-anchors against the server's time [serverNowMs] (at monotonic [now]): if nell's end ([endsAtMs]) is further
+     * away than this window's own end, its duration grows to reach it, capped at [MAX_DURATION_MS] in all. Never moves
+     * the start, never moves the end earlier and never revives a window that is over. Returns this if nothing changes.
+     */
+    fun reanchored(serverNowMs: Long, now: Long, currentBoot: Int): FocusWindow {
+        if (isOver(now, currentBoot)) return this
+        val serverRemaining = endsAtMs - serverNowMs
+        if (serverRemaining <= 0) return this
+        val wanted = (elapsedAt(now, currentBoot) + serverRemaining - startAt).coerceAtMost(MAX_DURATION_MS)
+        return if (wanted > durationMs.coerceIn(0, MAX_DURATION_MS)) copy(durationMs = wanted) else this
+    }
+
     /** Folds the protected time so far into [elapsedMs] and restarts counting from [now] in [currentBoot]. */
     fun checkpoint(now: Long, currentBoot: Int): FocusWindow =
         copy(elapsedMs = elapsedAt(now, currentBoot), checkpointMonotonic = now, bootCount = currentBoot)
@@ -62,16 +83,19 @@ data class FocusWindow(
     companion object {
         const val MAX_WINDOWS = 50
         const val MAX_DURATION_MS = CommandParser.MAX_FOCUS_MS
+        /** A window may start at most this far ahead (by the server's time); farther ones are refused. */
+        const val MAX_LEAD_MS = CommandParser.MAX_FOCUS_LEAD_MS
 
         /**
          * Schedules [spec] at monotonic [now]. The phone's wall clock isn't used: with the server's time the window
          * waits until startsAt and runs to endsAt; without it, it starts once the lead time nell gave it (startsAt minus
          * createdAt) has passed and runs the full remaining length (endsAt minus max(startsAt, createdAt)). Delivery
-         * delay can only make it later, never shorter. Null if no time is left.
+         * delay can only make it later, never shorter. Null if no time is left or it starts more than [MAX_LEAD_MS] ahead.
          */
         fun from(spec: FocusWindowSpec, now: Long, bootCount: Int): FocusWindow? {
             val reference = spec.serverNowMs ?: spec.createdAtMs
             val delay = (spec.startsAtMs - reference).coerceAtLeast(0)
+            if (delay > MAX_LEAD_MS) return null
             val runFor = spec.endsAtMs - maxOf(spec.startsAtMs, reference)
             if (runFor <= 0) return null
             return FocusWindow(

@@ -39,8 +39,8 @@ data class SyncStatus(
 )
 
 /**
- * nell sync on the phone. Every 5 minutes (and after sign-in or when the app opens) it uploads usage when due and
- * applies nell's commands. Network on Dispatchers.IO; the repository only on the main thread. Commands reach the
+ * nell sync on the phone. Every 5 minutes (and after sign-in or when the app opens) it applies nell's commands, sends
+ * the heartbeat and uploads usage when due (a failed upload never stops commands). Network on Dispatchers.IO; the repository only on the main thread. Commands reach the
  * block list only through the repository's strengthen-only target.
  */
 class SyncRunner(context: Context, private val repository: BlockListRepository) {
@@ -163,8 +163,9 @@ class SyncRunner(context: Context, private val repository: BlockListRepository) 
                 val uploads = if (forceUsage || engine.usageDue()) repository.pendingUsageUploads() else null
                 val pulled = withContext(Dispatchers.IO) { engine.pull(uploads) }
                 repository.markUsageUploaded(pulled.uploaded)
-                val outcomes = SyncEngine.applyAll(pulled.commands, repository.remoteTarget)
-                withContext(Dispatchers.IO) { engine.finish(outcomes) }
+                // Applies the commands, then re-anchors focus windows against the server's time (ends only move later).
+                val outcomes = SyncEngine.applyAll(pulled.commands, repository.remoteTarget, pulled.serverNowMs)
+                withContext(Dispatchers.IO) { engine.finish(outcomes, pulled.usageError) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

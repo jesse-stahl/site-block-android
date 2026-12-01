@@ -52,7 +52,7 @@ object EnforcementPolicy {
         if (!list.blockingOn && focus.isEmpty()) return Enforcement.OFF
         val active = if (list.blockingOn) list.activeItems() else emptyList()
         val focusTargets = focus.flatMap { it.targets }
-        val focusDomains = focusTargets.filter { it.kind == BlockTarget.Kind.DOMAIN }.map { it.value }
+        val focusDomains = focusTargets.filter { it.kind == BlockTarget.Kind.DOMAIN }.map { it.value }.filter { Domain.isRemotelyBlockable(it) }
         val focusApps = focusTargets.filter { it.kind == BlockTarget.Kind.APP }.map { it.value }.filter { PackageId.isRemotelyBlockable(it) }
         val userDomains = (active.flatMap { it.domains } + focusDomains).distinct()
         val paused = isFilterPaused(list, now, bootCount)

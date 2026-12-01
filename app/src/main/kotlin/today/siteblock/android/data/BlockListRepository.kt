@@ -41,7 +41,8 @@ import today.siteblock.core.usage.UsageUpload
 
 /**
  * Single owner of SiteBlock's state. MAIN-THREAD ONLY for every public method. Persists the
- * block list to filesDir/blocklist.json on every change, ticks the friction gate, publishes
+ * block list to filesDir/blocklist.json on every change (a listed focus window's running time at most once a minute,
+ * and at shutdown: see GateController.tick), ticks the friction gate, publishes
  * [state] for the UI and [enforcement] for the services, and starts/stops the VPN service when
  * the web filter should switch on or off. [clock] is SystemClock.elapsedRealtime() (deep sleep included): every
  * blocking rule, focus windows included, runs on it. [wallClock] only stamps usage hours.
@@ -84,6 +85,7 @@ class BlockListRepository(
         override fun remoteAddApp(packageId: String): Boolean = actNow { gate.remoteAddApp(packageId) }
         override fun remoteTurnOn(): Boolean = actNow { gate.remoteTurnOn() }
         override fun remoteAddFocusWindow(spec: FocusWindowSpec): Boolean = actNow { gate.remoteAddFocusWindow(spec) }
+        override fun remoteReanchorFocus(serverNowMs: Long): Boolean = actNow { gate.remoteReanchorFocus(serverNowMs) }
     }
 
     /** Start ticking: every second while a gate is pending, otherwise every 15 s (or when poked). */
@@ -122,6 +124,14 @@ class BlockListRepository(
 
     /** Call only after the PIN prompt succeeded. */
     fun completePending(expected: PendingWeaken): Boolean = act { controller.completePending(expected, clock()) }
+
+    /**
+     * Android announced a shutdown or reboot: save every focus window's protected time now, so a clean restart loses
+     * only the time the phone is off (see FocusWindow).
+     */
+    fun checkpointFocusNow() {
+        controller.checkpointFocus(clock())
+    }
 
     /** Re-push enforcement to the system (e.g. after the user grants a permission, or on app resume). */
     fun retryEnforcement() {

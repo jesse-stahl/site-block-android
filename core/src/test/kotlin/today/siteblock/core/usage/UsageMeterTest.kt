@@ -77,10 +77,15 @@ class UsageMeterTest {
         m.record("com.android.chrome", "reddit.com", 5, t0 - 86_400_000L)
         m.startCollecting(t0)
         assertTrue(m.pendingUploads(t0).isEmpty())
-        // A clock set back to before the sign-in counts nothing.
-        assertFalse(m.record("com.android.chrome", "reddit.com", 5, t0 - 3_600_000L))
         assertTrue(m.record("com.android.chrome", "reddit.com", 5, t0 + 60_000))
         assertEquals(listOf("2026-12-01T12"), m.pendingUploads(t0 + 60_000).map { it.hour })
+    }
+
+    @Test fun aClockSetBackAfterSignInStillCounts() {
+        val m = UsageMeter().apply { startCollecting(t0) }
+        // Use after the sign-in, stamped with a clock set back an hour: it counts, under the hour the clock shows.
+        assertTrue(m.record("com.android.chrome", "reddit.com", 5, t0 - 3_600_000L))
+        assertEquals(listOf("2026-12-01T11"), m.pendingUploads(t0 - 3_600_000L).map { it.hour })
     }
 
     @Test fun signingOutStopsCountingAndDeletesUnsentUsage() {
