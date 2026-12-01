@@ -84,9 +84,13 @@ The package shown must be in `GuardRules.guardedPackages` (Samsung uses `com.and
 | 5b.3 | Have nell block a site and an app | Both appear within 5 minutes; the acks say `applied` |
 | 5b.4 | Have nell start a 15-minute focus window with blocking off | The site and app are blocked and the settings guard is on; both end by themselves |
 | 5b.5 | During a window, tap "End early…" | Needs the full wait and PIN |
-| 5b.6 | During a window, move the phone's clock forward 2 hours | The window stays on |
+| 5b.6 | During a window, move the phone's clock forward 5 hours, restart the phone, then set the clock back a day | The window stays on through all of it and ends only after its full length (plus the time the phone was off) |
+| 5b.6a | Set the phone's clock 5 hours fast, then have nell start a 1-hour window | It's applied and runs the full hour |
+| 5b.6b | Have nell start a focus window with blocking off, then tap **Pause web filter…** | The pause goes through the wait and PIN |
+| 5b.6c | Have nell block `com.android.settings`, `com.google.android.gms` or the launcher | Nothing is added; the ack says `ignored` |
 | 5b.7 | Delete a command in the Firebase console | Nothing changes on the phone |
-| 5b.8 | Sign out | `sync-token.bin` is gone (`adb shell run-as today.siteblock.android ls files`) |
+| 5b.8 | Sign out | `sync-token.bin` is gone (`adb shell run-as today.siteblock.android ls files`) and `usage.json` holds no hours |
+| 5b.9 | Browse while signed out, then sign in and sync | No usage document for the time before the sign-in |
 
 ## 6. Speed
 

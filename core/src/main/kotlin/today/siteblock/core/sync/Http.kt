@@ -6,7 +6,8 @@ import kotlinx.serialization.json.JsonPrimitive
 
 data class HttpRequest(val method: String, val url: String, val headers: Map<String, String>, val body: String)
 
-data class HttpResponse(val status: Int, val body: String)
+/** [headers] use lower-case names (e.g. "date"). */
+data class HttpResponse(val status: Int, val body: String, val headers: Map<String, String> = emptyMap())
 
 /** Blocking HTTP: HttpURLConnection in the app (on Dispatchers.IO), a fake in tests. Throws IOException when offline. */
 fun interface HttpTransport {

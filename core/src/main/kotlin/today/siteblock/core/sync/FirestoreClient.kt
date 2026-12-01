@@ -1,5 +1,8 @@
 package today.siteblock.core.sync
 
+import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -19,10 +22,18 @@ data class FsWrite(
 
 data class FsDocument(val id: String, val fields: Map<String, FsValue>)
 
+/** A stable paging position: the last document's createdAt value (as stored) and id. */
+data class CommandCursor(val createdAt: FsValue, val id: String)
+
+/** One page of block_commands plus the server's time when it was read (null if the reply didn't say). */
+data class CommandPage(val docs: List<FsDocument>, val serverTimeMs: Long?)
+
 /** The two Firestore calls nell sync needs. An interface so SyncEngine tests use a fake. Blocking. */
 interface FirestoreApi {
     fun commit(writes: List<FsWrite>)
-    fun commands(sinceCreatedAt: Long, limit: Int): List<FsDocument>
+
+    /** Commands with createdAt >= [sinceCreatedAt], ordered by (createdAt, id), strictly after [after], at most [limit]. */
+    fun commands(sinceCreatedAt: Long, after: CommandCursor?, limit: Int): CommandPage
 }
 
 /** Firestore over REST with this phone's ID token. Reads block_commands; writes only under devices/android (the rules refuse the rest). */
@@ -59,7 +70,7 @@ class FirestoreClient(
         post(":commit", body.toString())
     }
 
-    override fun commands(sinceCreatedAt: Long, limit: Int): List<FsDocument> {
+    override fun commands(sinceCreatedAt: Long, after: CommandCursor?, limit: Int): CommandPage {
         val body = buildJsonObject {
             putJsonObject("structuredQuery") {
                 putJsonArray("from") { add(buildJsonObject { put("collectionId", "block_commands") }) }
@@ -72,20 +83,32 @@ class FirestoreClient(
                 }
                 putJsonArray("orderBy") {
                     add(buildJsonObject { putJsonObject("field") { put("fieldPath", "createdAt") }; put("direction", "ASCENDING") })
+                    add(buildJsonObject { putJsonObject("field") { put("fieldPath", "__name__") }; put("direction", "ASCENDING") })
+                }
+                if (after != null) {
+                    putJsonObject("startAt") {
+                        putJsonArray("values") {
+                            add(FirestoreJson.encode(after.createdAt))
+                            add(buildJsonObject { put("referenceValue", "$root/block_commands/${after.id}") })
+                        }
+                        put("before", false)
+                    }
                 }
                 put("limit", limit)
             }
         }
-        val text = post(":runQuery", body.toString())
-        val rows = runCatching { Json.parseToJsonElement(text) as? JsonArray }.getOrNull() ?: throw SyncException("Unexpected reply from Firestore.")
-        return rows.mapNotNull { row ->
+        val res = post(":runQuery", body.toString())
+        val rows = runCatching { Json.parseToJsonElement(res.body) as? JsonArray }.getOrNull() ?: throw SyncException("Unexpected reply from Firestore.")
+        val docs = rows.mapNotNull { row ->
             val doc = (row as? JsonObject)?.get("document") as? JsonObject ?: return@mapNotNull null
             val name = doc.str("name") ?: return@mapNotNull null
             FsDocument(name.substringAfterLast('/'), FirestoreJson.decodeFields(doc["fields"]))
         }
+        val readTime = rows.firstNotNullOfOrNull { (it as? JsonObject)?.str("readTime") }?.let { parseRfc3339(it) }
+        return CommandPage(docs, readTime ?: res.headers["date"]?.let { parseHttpDate(it) })
     }
 
-    private fun post(suffix: String, body: String): String {
+    private fun post(suffix: String, body: String): HttpResponse {
         val res = http.send(
             HttpRequest(
                 "POST", "https://firestore.googleapis.com/v1/$root$suffix",
@@ -94,6 +117,15 @@ class FirestoreClient(
         )
         if (res.status == 401) onUnauthorized()
         if (res.status !in 200..299) throw SyncException("Firestore said ${res.status}: ${errorMessage(res.body)}", res.status)
-        return res.body
+        return res
+    }
+
+    companion object {
+        /** "2026-12-01T12:00:00.123456Z" (runQuery readTime) to epoch ms, or null. */
+        fun parseRfc3339(text: String): Long? = runCatching { Instant.parse(text).toEpochMilli() }.getOrNull()
+
+        /** An HTTP Date header ("Tue, 01 Dec 2026 12:00:00 GMT") to epoch ms, or null. */
+        fun parseHttpDate(text: String): Long? =
+            runCatching { ZonedDateTime.parse(text, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() }.getOrNull()
     }
 }

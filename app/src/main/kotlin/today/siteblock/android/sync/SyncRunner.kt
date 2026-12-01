@@ -90,7 +90,10 @@ class SyncRunner(context: Context, private val repository: BlockListRepository) 
         scope.launch { syncNow() }
     }
 
-    /** Saves the settings (a different project signs out first), signs in, then syncs. The password is never stored. */
+    /**
+     * Saves the settings (a different project signs out first and starts the sync state afresh), signs in, then
+     * syncs. Usage counting starts at a successful sign-in, from an empty ledger. The password is never stored.
+     */
     suspend fun signIn(projectId: String, apiKey: String, password: String) {
         val next = SyncConfig(projectId.trim(), apiKey.trim())
         if (next != _status.value.config) {
@@ -125,24 +128,36 @@ class SyncRunner(context: Context, private val repository: BlockListRepository) 
             }
         }
         _status.value = _status.value.copy(busy = false, signedIn = error == null, lastError = error)
-        if (error == null) syncNow(forceUsage = true)
+        if (error == null) {
+            repository.startUsage()
+            syncNow(forceUsage = true)
+        }
     }
 
+    /** Signs out, stops usage counting and deletes the usage not yet sent. */
     fun signOut() {
         scope.launch {
             withContext(Dispatchers.IO) { auth?.signOut() ?: tokens.save(null) }
+            repository.followSyncSignIn(false)
             _status.value = _status.value.copy(signedIn = false)
         }
     }
 
     suspend fun syncNow(forceUsage: Boolean = false) {
         mutex.withLock {
-            val engine = engine ?: return
-            val auth = auth ?: return
+            val engine = engine
+            val auth = auth
+            if (engine == null || auth == null) {
+                repository.followSyncSignIn(false)
+                return
+            }
             if (!withContext(Dispatchers.IO) { auth.isSignedIn }) {
+                repository.followSyncSignIn(false)
                 _status.value = _status.value.copy(signedIn = false)
                 return
             }
+            // Signed in by an older version: counting starts now (never from before).
+            repository.followSyncSignIn(true)
             _status.value = _status.value.copy(busy = true, signedIn = true)
             try {
                 val uploads = if (forceUsage || engine.usageDue()) repository.pendingUsageUploads() else null
@@ -157,6 +172,7 @@ class SyncRunner(context: Context, private val repository: BlockListRepository) 
                 withContext(Dispatchers.IO) { engine.fail(message) }
             }
             val signedIn = withContext(Dispatchers.IO) { auth.isSignedIn }
+            repository.followSyncSignIn(signedIn)
             _status.value = _status.value.copy(
                 busy = false,
                 signedIn = signedIn,
@@ -175,7 +191,10 @@ class SyncRunner(context: Context, private val repository: BlockListRepository) 
         }
         val auth = DeviceAuth(config, http, tokens) { System.currentTimeMillis() }
         val client = FirestoreClient(config.projectId, http, { auth.idToken() }, { auth.invalidate() })
-        val engine = SyncEngine(client, stateStore, appVersion) { System.currentTimeMillis() }
+        // The wall clock only paces usage uploads; focus windows are checked against the server's time.
+        val engine = SyncEngine(client, stateStore, appVersion, config.projectId) { System.currentTimeMillis() }
+        // Another project: its commands and usage are new, so the cursor, seen ids and upload marks start afresh.
+        if (engine.projectChanged) repository.forgetUsageUploads()
         this.auth = auth
         this.engine = engine
         _status.value = _status.value.copy(lastSyncAt = engine.state.lastSyncAt, lastError = engine.state.lastError)

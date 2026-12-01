@@ -36,14 +36,35 @@ class FirestoreClientTest {
                 200 to """[{"readTime":"2026-12-01T00:00:00Z"},{"document":{"name":"projects/nell-abc/databases/(default)/documents/block_commands/c9","fields":{"type":{"stringValue":"blocking_on"},"createdAt":{"integerValue":"5000"}}}}]""",
             ),
         )
-        val docs = FirestoreClient("nell-abc", http, { "id1" }).commands(4000, 200)
-        assertEquals(listOf(FsDocument("c9", mapOf("type" to FsValue.Str("blocking_on"), "createdAt" to FsValue.Int64(5000)))), docs)
+        val page = FirestoreClient("nell-abc", http, { "id1" }).commands(4000, null, 200)
+        assertEquals(listOf(FsDocument("c9", mapOf("type" to FsValue.Str("blocking_on"), "createdAt" to FsValue.Int64(5000)))), page.docs)
+        assertEquals(1_796_083_200_000L, page.serverTimeMs)
         assertTrue(http.requests[0].url.endsWith("/documents:runQuery"))
         val query = http.json(0)["structuredQuery"]!!.jsonObject
         val filter = query["where"]!!.jsonObject["fieldFilter"]!!.jsonObject
         assertEquals("4000", filter["value"]!!.jsonObject["integerValue"]!!.jsonPrimitive.content)
         assertEquals("GREATER_THAN_OR_EQUAL", filter["op"]!!.jsonPrimitive.content)
         assertEquals("200", query["limit"]!!.jsonPrimitive.content)
+        assertEquals(listOf("createdAt", "__name__"), query["orderBy"]!!.jsonArray.map { it.jsonObject["field"]!!.jsonObject["fieldPath"]!!.jsonPrimitive.content })
+        assertNull(query["startAt"])
+    }
+
+    @Test fun laterPagesStartAfterTheLastCreatedAtAndId() {
+        val http = FakeTransport(mutableListOf(200 to "[]"))
+        FirestoreClient("nell-abc", http, { "id1" }).commands(4000, CommandCursor(FsValue.Int64(5000), "c9"), 200)
+        val startAt = http.json(0)["structuredQuery"]!!.jsonObject["startAt"]!!.jsonObject
+        assertEquals(
+            """[{"integerValue":"5000"},{"referenceValue":"projects/nell-abc/databases/(default)/documents/block_commands/c9"}]""",
+            startAt["values"].toString(),
+        )
+        assertEquals("false", startAt["before"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun withoutAReadTimeTheDateHeaderGivesTheServersTime() {
+        val http = HttpTransport { HttpResponse(200, "[]", mapOf("date" to "Tue, 01 Dec 2026 12:00:00 GMT")) }
+        assertEquals(1_796_126_400_000L, FirestoreClient("nell-abc", http, { "id1" }).commands(0, null, 200).serverTimeMs)
+        val none = HttpTransport { HttpResponse(200, "[]") }
+        assertNull(FirestoreClient("nell-abc", none, { "id1" }).commands(0, null, 200).serverTimeMs)
     }
 
     @Test fun unauthorizedDropsTheCachedToken() {
@@ -62,7 +83,7 @@ class FirestoreClientTest {
     @Test fun aRejectedQueryIsNotHiddenAsABadReply() {
         val http = FakeTransport(mutableListOf(403 to """{"error":{"message":"PERMISSION_DENIED"}}"""))
         try {
-            FirestoreClient("nell-abc", http, { "id1" }).commands(0, 200)
+            FirestoreClient("nell-abc", http, { "id1" }).commands(0, null, 200)
             fail("expected an error")
         } catch (e: SyncException) {
             assertEquals(403, e.status)

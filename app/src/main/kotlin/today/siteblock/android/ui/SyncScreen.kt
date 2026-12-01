@@ -45,8 +45,9 @@ fun SyncScreen(status: SyncStatus, runner: SyncRunner, onBack: () -> Unit) {
     ) {
         Text("nell sync", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "Sends only app and website totals per hour. nell can add blocks, turn blocking on and run focus windows " +
-                "you approved. It can never remove anything: that still takes the wait and your PIN.",
+            "While signed in, sends only app and website totals per hour. Nothing is counted before you sign in, and " +
+                "signing out deletes what wasn't sent. nell can add blocks, turn blocking on and run focus windows you " +
+                "approved. It can never remove anything: that still takes the wait and your PIN.",
         )
         OutlinedTextField(projectId, { projectId = it.trim() }, Modifier.fillMaxWidth(), label = { Text("Firebase project id") }, singleLine = true)
         OutlinedTextField(apiKey, { apiKey = it.trim() }, Modifier.fillMaxWidth(), label = { Text("Web API key") }, singleLine = true)

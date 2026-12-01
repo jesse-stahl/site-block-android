@@ -38,22 +38,22 @@ object EnforcementPolicy {
         return pause.bootCount == bootCount && now < until
     }
 
-    /** Focus windows blocking right now. None when [wallNow] is [FocusWindow.NO_WALL_CLOCK]. */
-    fun activeFocus(list: BlockList, now: Long, bootCount: Int, wallNow: Long): List<FocusWindow> =
-        if (wallNow == FocusWindow.NO_WALL_CLOCK) emptyList() else list.focusWindows.filter { it.isActive(wallNow, now, bootCount) }
+    /** Focus windows blocking right now (judged by protected elapsed time only, never the wall clock). */
+    fun activeFocus(list: BlockList, now: Long, bootCount: Int): List<FocusWindow> =
+        list.focusWindows.filter { it.isActive(now, bootCount) }
 
     /**
-     * [now] is monotonic ms; [bootCount] identifies the current boot; [wallNow] is wall-clock ms (for focus windows).
-     * Enforces the active list items when blocking is on, plus every active focus window's targets. The filter runs
-     * only if it isn't paused and at least one site is blocked. A paused filter stays paused during a window.
+     * [now] is SystemClock.elapsedRealtime() ms; [bootCount] identifies the current boot. Enforces the active list
+     * items when blocking is on, plus every active focus window's targets. The filter runs only if it isn't paused and
+     * at least one site is blocked. A paused filter stays paused during a window.
      */
-    fun compute(list: BlockList, now: Long, bootCount: Int, wallNow: Long = FocusWindow.NO_WALL_CLOCK): Enforcement {
-        val focus = activeFocus(list, now, bootCount, wallNow)
+    fun compute(list: BlockList, now: Long, bootCount: Int): Enforcement {
+        val focus = activeFocus(list, now, bootCount)
         if (!list.blockingOn && focus.isEmpty()) return Enforcement.OFF
         val active = if (list.blockingOn) list.activeItems() else emptyList()
         val focusTargets = focus.flatMap { it.targets }
         val focusDomains = focusTargets.filter { it.kind == BlockTarget.Kind.DOMAIN }.map { it.value }
-        val focusApps = focusTargets.filter { it.kind == BlockTarget.Kind.APP }.map { it.value }.filter { PackageId.isBlockable(it) }
+        val focusApps = focusTargets.filter { it.kind == BlockTarget.Kind.APP }.map { it.value }.filter { PackageId.isRemotelyBlockable(it) }
         val userDomains = (active.flatMap { it.domains } + focusDomains).distinct()
         val paused = isFilterPaused(list, now, bootCount)
         val filterActive = !paused && userDomains.isNotEmpty()

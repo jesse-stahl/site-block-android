@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import today.siteblock.android.system.PrivateDnsCheck
 import today.siteblock.android.system.ServiceNames
+import today.siteblock.android.system.SystemApps
 import today.siteblock.core.AttemptCoalescer
 import today.siteblock.core.AttemptLog
 import today.siteblock.core.BlockList
@@ -42,7 +43,8 @@ import today.siteblock.core.usage.UsageUpload
  * Single owner of SiteBlock's state. MAIN-THREAD ONLY for every public method. Persists the
  * block list to filesDir/blocklist.json on every change, ticks the friction gate, publishes
  * [state] for the UI and [enforcement] for the services, and starts/stops the VPN service when
- * the web filter should switch on or off.
+ * the web filter should switch on or off. [clock] is SystemClock.elapsedRealtime() (deep sleep included): every
+ * blocking rule, focus windows included, runs on it. [wallClock] only stamps usage hours.
  */
 class BlockListRepository(
     private val context: Context,
@@ -65,7 +67,7 @@ class BlockListRepository(
     private val usage = UsageMeter(loadUsage())
     private var unsavedSamples = 0
 
-    private val _enforcement = MutableStateFlow(controller.enforcement(clock(), wallClock()))
+    private val _enforcement = MutableStateFlow(controller.enforcement(clock()))
     /** What the services must enforce right now. Safe to read from any thread. */
     val enforcement: StateFlow<Enforcement> = _enforcement.asStateFlow()
 
@@ -74,10 +76,10 @@ class BlockListRepository(
 
     /**
      * What nell's synced commands may do: add, resume, turn on, schedule a focus window. There is no way from here
-     * to remove, pause, turn off or end anything early. Main thread only.
+     * to remove, pause, turn off or end anything early, nor to block a system or home screen app. Main thread only.
      */
     val remoteTarget: StrengthenOnlyTarget = object : StrengthenOnlyTarget {
-        private val gate = GateStrengthenTarget(controller, clock, wallClock)
+        private val gate = GateStrengthenTarget(controller, clock) { SystemApps.isProtected(context, it) }
         override fun remoteAddDomain(host: String): Boolean = actNow { gate.remoteAddDomain(host) }
         override fun remoteAddApp(packageId: String): Boolean = actNow { gate.remoteAddApp(packageId) }
         override fun remoteTurnOn(): Boolean = actNow { gate.remoteTurnOn() }
@@ -148,7 +150,27 @@ class BlockListRepository(
     fun labelFor(packageId: String): String =
         controller.list.items.firstOrNull { packageId in it.packages }?.label ?: packageId
 
-    // ---- usage totals (package names and site names per hour; nothing else) ----
+    // ---- usage totals (package names and site names per hour; nothing else), only while signed in to nell sync ----
+
+    /** True only while signed in to nell sync: the accessibility service samples nothing otherwise. */
+    val usageCollecting: Boolean get() = usage.isCollecting
+
+    /** Signed in: start counting from now with an empty ledger, so nothing from before the sign-in is ever sent. */
+    fun startUsage() {
+        usage.startCollecting(wallClock())
+        saveUsage()
+    }
+
+    /** Keeps usage in step with the sign-in state; signed out stops counting and deletes everything not yet sent. */
+    fun followSyncSignIn(signedIn: Boolean) {
+        if (usage.follow(signedIn, wallClock())) saveUsage()
+    }
+
+    /** Another Firebase project: send every kept hour again. */
+    fun forgetUsageUploads() {
+        usage.forgetUploads()
+        saveUsage()
+    }
 
     /** Adds [seconds] of foreground use of [packageId] and, for a browser, of the site in its address bar. */
     fun recordUsage(packageId: String, host: String?, seconds: Int) {
@@ -217,9 +239,8 @@ class BlockListRepository(
 
     private fun publish() {
         val now = clock()
-        val wall = wallClock()
-        controller.tick(now, wall)
-        val e = controller.enforcement(now, wall)
+        controller.tick(now)
+        val e = controller.enforcement(now)
         _enforcement.value = e
         _state.value = buildState(now)
         syncVpn(e)
@@ -227,8 +248,7 @@ class BlockListRepository(
 
     private fun buildState(now: Long): UiState {
         val list = controller.list
-        val wall = wallClock()
-        val e = controller.enforcement(now, wall)
+        val e = controller.enforcement(now)
         val today = LocalDate.now().toString()
         return UiState(
             list = list,
@@ -244,7 +264,8 @@ class BlockListRepository(
             problem = problem,
             attemptsToday = if (attempts.day == today) attempts.counts else emptyMap(),
             focusWindows = list.focusWindows,
-            activeFocusIds = EnforcementPolicy.activeFocus(list, now, bootCount, wall).map { it.id }.toSet(),
+            activeFocusIds = EnforcementPolicy.activeFocus(list, now, bootCount).map { it.id }.toSet(),
+            focusRemainingMs = list.focusWindows.associate { it.id to it.remainingMs(now, bootCount) },
         )
     }
 

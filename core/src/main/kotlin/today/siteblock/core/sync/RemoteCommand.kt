@@ -11,7 +11,10 @@ data class BlockTarget(val kind: Kind, val value: String) {
     enum class Kind { DOMAIN, APP }
 }
 
-/** A focus window as nell sent it, before this phone schedules it. Times are wall-clock ms. */
+/**
+ * A focus window as nell sent it, before this phone schedules it. Times are epoch ms on nell's clock; the phone's own
+ * clock is never compared with them.
+ */
 data class FocusWindowSpec(
     val id: String,
     /** The focus template proposal Jesse confirmed once in Telegram. */
@@ -19,6 +22,10 @@ data class FocusWindowSpec(
     val targets: List<BlockTarget>,
     val startsAtMs: Long,
     val endsAtMs: Long,
+    /** When nell created the command (used only when there is no server time). */
+    val createdAtMs: Long = startsAtMs,
+    /** The server's time when the command was fetched (runQuery readTime or the Date header); null if unknown. */
+    val serverNowMs: Long? = null,
 )
 
 /**
@@ -46,8 +53,11 @@ object CommandParser {
     const val MAX_FOCUS_MS = 12 * 3_600_000L
     const val MAX_FOCUS_TARGETS = 200
 
-    /** Reads one block_commands document. Anything unknown, malformed, foreign or over-long is ignored, never applied. */
-    fun parse(id: String, fields: Map<String, FsValue>, nowMs: Long): ParsedCommand {
+    /**
+     * Reads one block_commands document. Anything unknown, malformed, foreign or over-long is ignored, never applied.
+     * [serverNowMs] is the server's time at the fetch (null if unknown): the only clock a focus window is checked against.
+     */
+    fun parse(id: String, fields: Map<String, FsValue>, serverNowMs: Long?): ParsedCommand {
         val createdAt = fields["createdAt"]?.asLong ?: 0L
         fun decided(decision: CommandDecision) = ParsedCommand(id, createdAt, decision)
         fun ignore(why: String) = decided(CommandDecision.Ignore(why))
@@ -60,33 +70,35 @@ object CommandParser {
                 ?.let { decided(CommandDecision.Apply(RemoteCommand.AddBlock(it))) }
                 ?: ignore("bad target")
             "blocking_on" -> decided(CommandDecision.Apply(RemoteCommand.BlockingOn))
-            "focus_window" -> focus(id, createdAt, fields, nowMs)
+            "focus_window" -> focus(id, createdAt, fields, serverNowMs)
             else -> ignore("unknown command type")
         }
     }
 
-    private fun focus(id: String, createdAt: Long, fields: Map<String, FsValue>, nowMs: Long): ParsedCommand {
+    private fun focus(id: String, createdAt: Long, fields: Map<String, FsValue>, serverNowMs: Long?): ParsedCommand {
         fun decided(decision: CommandDecision) = ParsedCommand(id, createdAt, decision)
         fun ignore(why: String) = decided(CommandDecision.Ignore(why))
         val start = fields["startsAt"]?.asLong ?: return ignore("bad times")
         val end = fields["endsAt"]?.asLong ?: return ignore("bad times")
         if (end <= start || end - start > MAX_FOCUS_MS) return ignore("a focus window must end after it starts and last at most 12 hours")
-        if (end <= nowMs) return ignore("already over")
+        // Over only by the server's clock, or (without one) if nell created it after its end. Never by the phone's clock.
+        val created = createdAt.takeIf { it > 0 } ?: start
+        if (end <= (serverNowMs ?: created)) return ignore("already over")
         val raw = fields["targets"]?.asList.orEmpty()
         if (raw.size > MAX_FOCUS_TARGETS) return ignore("too many targets")
         val targets = raw.mapNotNull { v -> v.asMap?.let { target(it) } }
         if (targets.isEmpty()) return ignore("no valid targets")
         val template = fields["approvedProposalId"]?.asString.orEmpty()
         if (template.isEmpty()) return ignore("no approved template")
-        return decided(CommandDecision.Apply(RemoteCommand.StartFocus(FocusWindowSpec(id, template, targets, start, end))))
+        return decided(CommandDecision.Apply(RemoteCommand.StartFocus(FocusWindowSpec(id, template, targets, start, end, created, serverNowMs))))
     }
 
-    /** A target this phone can enforce: a canonical domain, or a valid, blockable package name. */
+    /** A target nell may set: a canonical domain, or a valid package name that isn't a system package (see PackageId). */
     fun target(map: Map<String, FsValue>): BlockTarget? {
         val value = map["value"]?.asString ?: return null
         return when (map["kind"]?.asString) {
             "domain" -> if (Domain.normalize(value) == value) BlockTarget(BlockTarget.Kind.DOMAIN, value) else null
-            "app" -> if (PackageId.normalize(value) == value && PackageId.isBlockable(value)) BlockTarget(BlockTarget.Kind.APP, value) else null
+            "app" -> if (PackageId.normalize(value) == value && PackageId.isRemotelyBlockable(value)) BlockTarget(BlockTarget.Kind.APP, value) else null
             else -> null
         }
     }

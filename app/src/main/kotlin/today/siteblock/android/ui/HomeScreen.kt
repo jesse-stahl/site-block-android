@@ -131,14 +131,19 @@ private fun FocusCard(state: UiState, actions: HomeActions) {
             Text("Focus windows from nell", style = MaterialTheme.typography.titleMedium)
             state.focusWindows.forEach { window ->
                 val active = window.id in state.activeFocusIds
+                val left = Format.duration(state.focusRemainingMs[window.id] ?: 0)
                 Text(
-                    (if (active) "On now until ${Format.clock(window.endsAtMs)}" else "${Format.clock(window.startsAtMs)} to ${Format.clock(window.endsAtMs)}") +
+                    (if (active) "On now, $left left" else "Starts in $left (${Format.clock(window.startsAtMs)} to ${Format.clock(window.endsAtMs)})") +
                         ": " + window.targets.joinToString(", ") { it.value },
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 TextButton(onClick = { actions.requestEndFocus(window.id) }, enabled = state.pending == null) { Text("End early…") }
             }
-            Text("Each window ends by itself. Ending one early takes the wait and your PIN.", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Each window ends by itself after its full length. Changing the clock or restarting the phone can't end it " +
+                    "sooner. Ending one early takes the wait and your PIN.",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }

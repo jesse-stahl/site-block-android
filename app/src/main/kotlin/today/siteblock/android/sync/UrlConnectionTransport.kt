@@ -22,7 +22,10 @@ class UrlConnectionTransport(private val timeoutMs: Int = 15_000) : HttpTranspor
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val body = stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
-            return HttpResponse(status, body)
+            val headers = connection.headerFields.orEmpty().entries
+                .mapNotNull { (name, values) -> name?.let { it.lowercase() to values.firstOrNull().orEmpty() } }
+                .toMap()
+            return HttpResponse(status, body, headers)
         } finally {
             connection.disconnect()
         }

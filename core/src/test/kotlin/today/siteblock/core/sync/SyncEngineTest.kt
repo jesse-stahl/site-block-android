@@ -26,10 +26,20 @@ class SyncEngineTest {
             this.writes.add(writes)
         }
 
-        override fun commands(sinceCreatedAt: Long, limit: Int): List<FsDocument> {
+        /** The server's time on every reply (null = the reply doesn't say). */
+        var serverTime: Long? = null
+
+        /** Like Firestore: createdAt >= since, ordered by (createdAt, id), strictly after the cursor, cut at the limit. */
+        override fun commands(sinceCreatedAt: Long, after: CommandCursor?, limit: Int): CommandPage {
             if (offline) throw IOException("offline")
-            queries += sinceCreatedAt
-            return docs.filter { (it.fields["createdAt"]?.asLong ?: 0) >= sinceCreatedAt }
+            if (after == null) queries += sinceCreatedAt
+            fun key(d: FsDocument) = (d.fields["createdAt"]?.asLong ?: 0) to d.id
+            val afterKey = after?.let { (it.createdAt.asLong ?: 0) to it.id }
+            val page = docs.filter { (it.fields["createdAt"]?.asLong ?: 0) >= sinceCreatedAt }
+                .sortedWith(compareBy<FsDocument>({ key(it).first }, { key(it).second }))
+                .filter { d -> afterKey == null || compareValuesBy(key(d), afterKey, { it.first }, { it.second }) > 0 }
+                .take(limit)
+            return CommandPage(page, serverTime)
         }
 
         val acks: Map<String, String?>
@@ -73,8 +83,8 @@ class SyncEngineTest {
     @Test fun heartbeatAndUsageGoUpFirstThenEvery15Minutes() {
         val api = FakeApi()
         var now = wall0
-        val engine = SyncEngine(api, MemoryState(), "0.2.0") { now }
-        val meter = UsageMeter()
+        val engine = SyncEngine(api, MemoryState(), "0.2.0", "nell-test") { now }
+        val meter = UsageMeter().apply { startCollecting(wall0) }
         meter.record("com.android.chrome", "https://m.reddit.com/r/x?q=1", 5, wall0)
         run(engine, FakeTarget(), meter, now)
         assertEquals(FsWrite("devices/android", mapOf("kind" to FsValue.Str("android"), "appVersion" to FsValue.Str("0.2.0")), serverTimeField = "lastSeenAt"), api.writes[0][0])
@@ -100,7 +110,7 @@ class SyncEngineTest {
             command("c3", "remove_block", extra = domain("reddit.com")),
             command("c4", "blocking_on", createdAt = 10_000_500),
         )
-        val engine = SyncEngine(api, MemoryState(), "0.2.0") { wall0 }
+        val engine = SyncEngine(api, MemoryState(), "0.2.0", "nell-test") { wall0 }
         run(engine, target)
         assertEquals(listOf("domain reddit.com", "on"), target.calls)
         assertEquals(mapOf("c1" to "applied", "c3" to "ignored", "c4" to "applied"), api.acks)
@@ -114,7 +124,7 @@ class SyncEngineTest {
         val api = FakeApi()
         val target = FakeTarget().apply { appResult = false }
         api.docs = listOf(command("c1", "add_block", extra = mapOf("target" to FsValue.MapV(mapOf("kind" to FsValue.Str("app"), "value" to FsValue.Str("com.instagram.android"))))))
-        run(SyncEngine(api, MemoryState(), "0.2.0") { wall0 }, target)
+        run(SyncEngine(api, MemoryState(), "0.2.0", "nell-test") { wall0 }, target)
         assertEquals(mapOf("c1" to "ignored"), api.acks)
     }
 
@@ -122,7 +132,7 @@ class SyncEngineTest {
         val api = FakeApi()
         val target = FakeTarget()
         api.docs = listOf(command("c1", "add_block", extra = domain("reddit.com")))
-        val engine = SyncEngine(api, MemoryState(), "0.2.0") { wall0 }
+        val engine = SyncEngine(api, MemoryState(), "0.2.0", "nell-test") { wall0 }
         run(engine, target)
         api.docs = emptyList()
         run(engine, target)
@@ -135,7 +145,7 @@ class SyncEngineTest {
         val api = FakeApi().apply { ackStatus = 403 }
         val target = FakeTarget()
         api.docs = listOf(command("c1", "blocking_on"))
-        val engine = SyncEngine(api, MemoryState(), "0.2.0") { wall0 }
+        val engine = SyncEngine(api, MemoryState(), "0.2.0", "nell-test") { wall0 }
         run(engine, target)
         assertEquals(listOf("c1"), engine.state.seen)
         run(engine, target)
@@ -147,7 +157,7 @@ class SyncEngineTest {
         val target = FakeTarget()
         api.docs = listOf(command("c1", "blocking_on"))
         val store = MemoryState()
-        val engine = SyncEngine(api, store, "0.2.0") { wall0 }
+        val engine = SyncEngine(api, store, "0.2.0", "nell-test") { wall0 }
         try {
             run(engine, target)
             fail("expected offline")
@@ -162,11 +172,87 @@ class SyncEngineTest {
         assertEquals(listOf("on"), target.calls)
     }
 
+    @Test fun pagesPast200CommandsInOneHour() {
+        val api = FakeApi()
+        val target = FakeTarget()
+        api.docs = (0 until 250).map { i -> command("c$i", "blocking_on", createdAt = wall0 + i * 1000L) } +
+            command("late", "blocking_on", createdAt = wall0 + 10 * 3_600_000L)
+        val engine = SyncEngine(api, MemoryState(), "0.2.0", "nell-test") { wall0 + 11 * 3_600_000L }
+        run(engine, target)
+        assertEquals(251, api.acks.size)
+        assertTrue("c249" in api.acks && "late" in api.acks)
+        run(engine, target)
+        assertEquals(251, target.calls.size)
+    }
+
+    @Test fun aFarFutureCommandDoesNotHideLaterOnes() {
+        val api = FakeApi()
+        val target = FakeTarget()
+        api.docs = listOf(
+            command("now", "add_block", createdAt = wall0, extra = domain("a.com")),
+            command("future", "add_block", createdAt = wall0 + 365 * 86_400_000L, extra = domain("b.com")),
+        )
+        var now = wall0 + 60_000
+        val engine = SyncEngine(api, MemoryState(), "0.2.0", "nell-test") { now }
+        run(engine, target, now = now)
+        // Still applied (it is valid), but the cursor doesn't move past now.
+        assertEquals(listOf("domain a.com", "domain b.com"), target.calls)
+        assertTrue(engine.state.cursor <= now)
+        now += 5 * 60_000
+        api.docs = api.docs + command("next", "add_block", createdAt = wall0 + 2 * 60_000, extra = domain("c.com"))
+        run(engine, target, now = now)
+        assertEquals(listOf("domain a.com", "domain b.com", "domain c.com"), target.calls)
+    }
+
+    @Test fun focusWindowsAreCheckedAgainstTheServersClockNotThePhones() {
+        val api = FakeApi().apply { serverTime = wall0 }
+        val target = FakeTarget()
+        val focus = mapOf(
+            "startsAt" to FsValue.Int64(wall0), "endsAt" to FsValue.Int64(wall0 + 4 * 3_600_000L), "approvedProposalId" to FsValue.Str("p"),
+            "targets" to FsValue.Arr(listOf(FsValue.MapV(mapOf("kind" to FsValue.Str("domain"), "value" to FsValue.Str("x.com"))))),
+        )
+        api.docs = listOf(command("f1", "focus_window", createdAt = wall0, extra = focus))
+        // The phone's clock is 5 hours fast, past the window's end.
+        val engine = SyncEngine(api, MemoryState(), "0.2.0", "nell-test") { wall0 + 5 * 3_600_000L }
+        val pulled = engine.pull(null)
+        val spec = ((pulled.commands.single().decision as CommandDecision.Apply).command as RemoteCommand.StartFocus).spec
+        assertEquals(wall0, spec.serverNowMs)
+        engine.finish(SyncEngine.applyAll(pulled.commands, target))
+        assertEquals(listOf("focus f1"), target.calls)
+        assertEquals(mapOf("f1" to "applied"), api.acks)
+    }
+
+    @Test fun aFutureCreatedAtIsClampedToTheServersTimeNotThePhones() {
+        val api = FakeApi().apply { serverTime = wall0 }
+        api.docs = listOf(command("c1", "blocking_on", createdAt = wall0 + 2 * 3_600_000L))
+        // The phone's clock is 5 hours fast: it must not let the cursor run ahead of the server.
+        val engine = SyncEngine(api, MemoryState(), "0.2.0", "nell-test") { wall0 + 5 * 3_600_000L }
+        run(engine, FakeTarget())
+        assertEquals(wall0, engine.state.cursor)
+    }
+
+    @Test fun switchingFirebaseProjectStartsTheSyncStateAfresh() {
+        val store = MemoryState().apply {
+            state = SyncState(projectId = "nell-old", cursor = wall0, seen = listOf("c1"), lastSyncAt = wall0, lastUsageUploadAt = wall0)
+        }
+        val engine = SyncEngine(FakeApi(), store, "0.2.0", "nell-new") { wall0 }
+        assertTrue(engine.projectChanged)
+        assertEquals(SyncState(projectId = "nell-new"), engine.state)
+        assertEquals(SyncState(projectId = "nell-new"), store.state)
+        assertTrue(engine.usageDue(wall0))
+        // The same project keeps its state; an older state without a project is adopted.
+        assertFalse(SyncEngine(FakeApi(), store, "0.2.0", "nell-new") { wall0 }.projectChanged)
+        val older = MemoryState().apply { state = SyncState(cursor = wall0, seen = listOf("c1")) }
+        val adopted = SyncEngine(FakeApi(), older, "0.2.0", "nell-new") { wall0 }
+        assertFalse(adopted.projectChanged)
+        assertEquals(SyncState(projectId = "nell-new", cursor = wall0, seen = listOf("c1")), adopted.state)
+    }
+
     @Test fun unsafeCommandIdsAreSkipped() {
         val api = FakeApi()
         val target = FakeTarget()
         api.docs = listOf(command("../../devices/mac", "blocking_on"))
-        run(SyncEngine(api, MemoryState(), "0.2.0") { wall0 }, target)
+        run(SyncEngine(api, MemoryState(), "0.2.0", "nell-test") { wall0 }, target)
         assertTrue(target.calls.isEmpty())
         assertTrue(api.acks.isEmpty())
     }

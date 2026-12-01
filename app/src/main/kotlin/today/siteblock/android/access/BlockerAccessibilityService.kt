@@ -121,10 +121,12 @@ class BlockerAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Every 5 s while the screen is on and unlocked: 5 s to the front app and, for a browser, to the host in its
-     * address bar (skipped while it is being edited). Only the package name and host are passed on.
+     * Every 5 s while signed in to nell sync and the screen is on and unlocked: 5 s to the front app and, for a
+     * browser, to the host in its address bar (skipped while it is being edited). Only the package name and host are
+     * passed on. Signed out, nothing is read at all.
      */
     private fun recordForeground() {
+        if (!repository.usageCollecting) return
         val power = getSystemService(PowerManager::class.java)
         val keyguard = getSystemService(KeyguardManager::class.java)
         if (power?.isInteractive != true || keyguard?.isKeyguardLocked == true) return

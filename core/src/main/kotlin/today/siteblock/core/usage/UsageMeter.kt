@@ -22,6 +22,8 @@ data class UsageLedger(
     val hours: Map<String, UsageBucket> = emptyMap(),
     /** Hour key → the revision last uploaded. */
     val uploadedRevision: Map<String, Int> = emptyMap(),
+    /** Wall-clock ms of the nell sync sign-in this ledger counts from; null = signed out, nothing is counted. */
+    val collectingSince: Long? = null,
 )
 
 data class UsageUpload(val hour: String, val apps: Map<String, Int>, val domains: Map<String, Int>, val revision: Int)
@@ -34,19 +36,51 @@ object HourKey {
 }
 
 /**
- * Totals foreground time per hour. Only valid package names and normalized domains are ever stored, so nothing else
- * can be uploaded. Not thread-safe: the app uses it on the main thread.
+ * Totals foreground time per hour, only while signed in to nell sync. Only valid package names and normalized domains
+ * are ever stored, so nothing else can be uploaded. Signing in starts an empty ledger (nothing from before a sign-in is
+ * ever uploaded); signing out deletes everything not yet sent. Not thread-safe: the app uses it on the main thread.
  */
 class UsageMeter(initial: UsageLedger = UsageLedger()) {
     var ledger: UsageLedger = initial
         private set
 
+    val isCollecting: Boolean get() = ledger.collectingSince != null
+
+    /** Signed in at [wallNow]: start counting from an empty ledger. */
+    fun startCollecting(wallNow: Long) {
+        ledger = UsageLedger(collectingSince = wallNow)
+    }
+
+    /** Signed out: stop counting and delete everything (unsent hours included). True if anything changed. */
+    fun stopCollecting(): Boolean {
+        if (ledger == UsageLedger()) return false
+        ledger = UsageLedger()
+        return true
+    }
+
+    /**
+     * Follows the sign-in state: starts when signed in but not counting (e.g. a sign-in from an older version), stops
+     * and deletes when signed out. True if anything changed.
+     */
+    fun follow(signedIn: Boolean, wallNow: Long): Boolean = when {
+        signedIn && !isCollecting -> { startCollecting(wallNow); true }
+        !signedIn -> stopCollecting()
+        else -> false
+    }
+
+    /** Forgets which hours were uploaded, so they are all sent again (to a new Firebase project). */
+    fun forgetUploads() {
+        ledger = ledger.copy(uploadedRevision = emptyMap())
+    }
+
     /**
      * Adds [seconds] to [packageId] and, when a browser showed a site, to its host. The host (even a full address)
-     * is reduced with Domain.normalize; anything that isn't a valid id or domain is dropped. True if anything counted.
+     * is reduced with Domain.normalize; anything that isn't a valid id or domain is dropped, and nothing counts while
+     * signed out or for an hour before the sign-in. True if anything counted.
      */
     fun record(packageId: String?, host: String?, seconds: Int, wallMs: Long): Boolean {
-        if (seconds <= 0) return false
+        val since = ledger.collectingSince ?: return false
+        if (seconds <= 0 || HourKey.of(wallMs) < HourKey.of(since)) return false
         val app = packageId?.takeIf { PackageId.normalize(it) == it && it !in IGNORED_APPS }
         val domain = host?.let { Domain.normalize(it) }
         if (app == null && domain == null) return false
@@ -61,9 +95,13 @@ class UsageMeter(initial: UsageLedger = UsageLedger()) {
         return true
     }
 
-    /** Hours within the last week that changed since their last upload, oldest first, capped to the top entries. */
+    /**
+     * Hours within the last week, from the sign-in's hour on, that changed since their last upload, oldest first,
+     * capped to the top entries. Nothing while signed out.
+     */
     fun pendingUploads(wallNow: Long): List<UsageUpload> {
-        val cutoff = HourKey.of(wallNow - RETENTION_MS)
+        val since = ledger.collectingSince ?: return emptyList()
+        val cutoff = maxOf(HourKey.of(wallNow - RETENTION_MS), HourKey.of(since))
         return ledger.hours.keys.sorted().mapNotNull { key ->
             val bucket = ledger.hours[key] ?: return@mapNotNull null
             if (key < cutoff || bucket.revision <= (ledger.uploadedRevision[key] ?: 0)) null
@@ -83,7 +121,7 @@ class UsageMeter(initial: UsageLedger = UsageLedger()) {
         val cutoff = HourKey.of(wallNow - RETENTION_MS)
         val hours = ledger.hours.filterKeys { it >= cutoff }
         if (hours.size == ledger.hours.size) return false
-        ledger = UsageLedger(hours, ledger.uploadedRevision.filterKeys { it >= cutoff })
+        ledger = ledger.copy(hours = hours, uploadedRevision = ledger.uploadedRevision.filterKeys { it >= cutoff })
         return true
     }
 

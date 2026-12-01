@@ -50,6 +50,23 @@ class CommandParserTest {
         )
     }
 
+    @Test fun aFastPhoneClockDoesNotDropAFocusWindow() {
+        val fields = command(
+            "focus_window",
+            extra = mapOf(
+                "startsAt" to FsValue.Int64(now), "endsAt" to FsValue.Int64(now + 4 * 3_600_000L),
+                "approvedProposalId" to FsValue.Str("p"), "targets" to FsValue.Arr(listOf(target("domain", "x.com"))),
+            ),
+        ) + ("createdAt" to FsValue.Int64(now))
+        // The phone's clock may be 5 hours fast (past endsAt): it isn't consulted. Only the server's time may call it over.
+        assertTrue(CommandParser.parse("f1", fields, serverNowMs = now).decision is CommandDecision.Apply)
+        assertTrue(CommandParser.parse("f1", fields, serverNowMs = null).decision is CommandDecision.Apply)
+        assertTrue(CommandParser.parse("f1", fields, serverNowMs = now + 4 * 3_600_000L).decision is CommandDecision.Ignore)
+        // Without a server time it is over only if nell created it after its end.
+        val createdLate = fields + ("createdAt" to FsValue.Int64(now + 4 * 3_600_000L))
+        assertTrue(CommandParser.parse("f1", createdLate, serverNowMs = null).decision is CommandDecision.Ignore)
+    }
+
     @Test fun focusWindowsMustEndByThemselvesWithin12Hours() {
         val start = now + 600_000
         fun focus(from: Long = start, end: Long, targets: List<FsValue> = listOf(target("domain", "x.com"), target("domain", "bad/url"))) =
@@ -66,7 +83,9 @@ class CommandParserTest {
             ).decision
         assertEquals(
             CommandDecision.Apply(
-                RemoteCommand.StartFocus(FocusWindowSpec("f1", "prop001", listOf(BlockTarget(BlockTarget.Kind.DOMAIN, "x.com")), start, start + 3_600_000)),
+                RemoteCommand.StartFocus(
+                    FocusWindowSpec("f1", "prop001", listOf(BlockTarget(BlockTarget.Kind.DOMAIN, "x.com")), start, start + 3_600_000, createdAtMs = 1_000, serverNowMs = now),
+                ),
             ),
             focus(end = start + 3_600_000),
         )
