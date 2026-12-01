@@ -28,12 +28,15 @@ data class CommandCursor(val createdAt: FsValue, val id: String)
 /** One page of block_commands plus the server's time when it was read (null if the reply didn't say). */
 data class CommandPage(val docs: List<FsDocument>, val serverTimeMs: Long?)
 
-/** The two Firestore calls nell sync needs. An interface so SyncEngine tests use a fake. Blocking. */
+/** The Firestore calls nell sync needs. An interface so SyncEngine tests use a fake. Blocking. */
 interface FirestoreApi {
     fun commit(writes: List<FsWrite>)
 
     /** Commands with createdAt >= [sinceCreatedAt], ordered by (createdAt, id), strictly after [after], at most [limit]. */
     fun commands(sinceCreatedAt: Long, after: CommandCursor?, limit: Int): CommandPage
+
+    /** Which of [ids] this phone has already acked (devices/android/acks/{id} exists). The rules let it read its own acks. */
+    fun ackedIds(ids: List<String>): Set<String>
 }
 
 /** Firestore over REST with this phone's ID token. Reads block_commands; writes only under devices/android (the rules refuse the rest). */
@@ -108,6 +111,23 @@ class FirestoreClient(
         return CommandPage(docs, readTime ?: res.headers["date"]?.let { parseHttpDate(it) })
     }
 
+    /** One batchGet per [BATCH_GET_MAX] ids; a missing document isn't acked. */
+    override fun ackedIds(ids: List<String>): Set<String> {
+        val found = mutableSetOf<String>()
+        for (chunk in ids.distinct().chunked(BATCH_GET_MAX)) {
+            val body = buildJsonObject {
+                putJsonArray("documents") { chunk.forEach { add("$root/devices/${CommandParser.DEVICE_ID}/acks/$it") } }
+            }
+            val res = post(":batchGet", body.toString())
+            val rows = runCatching { Json.parseToJsonElement(res.body) as? JsonArray }.getOrNull() ?: throw SyncException("Unexpected reply from Firestore.")
+            for (row in rows) {
+                val doc = (row as? JsonObject)?.get("found") as? JsonObject ?: continue
+                doc.str("name")?.let { found += it.substringAfterLast('/') }
+            }
+        }
+        return found.intersect(ids.toSet())
+    }
+
     private fun post(suffix: String, body: String): HttpResponse {
         val res = http.send(
             HttpRequest(
@@ -121,6 +141,8 @@ class FirestoreClient(
     }
 
     companion object {
+        const val BATCH_GET_MAX = 100
+
         /** "2026-12-01T12:00:00.123456Z" (runQuery readTime) to epoch ms, or null. */
         fun parseRfc3339(text: String): Long? = runCatching { Instant.parse(text).toEpochMilli() }.getOrNull()
 

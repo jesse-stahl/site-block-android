@@ -44,6 +44,8 @@ sealed interface CommandDecision {
     data class Ignore(val reason: String) : CommandDecision
     /** For the Mac only: no ack, nothing changes. */
     data object NotForThisDevice : CommandDecision
+    /** This phone acked it before (its sync state was lost): no ack, nothing changes, so it can't apply twice. */
+    data object AlreadyAcked : CommandDecision
 }
 
 data class ParsedCommand(val id: String, val createdAt: Long, val decision: CommandDecision)

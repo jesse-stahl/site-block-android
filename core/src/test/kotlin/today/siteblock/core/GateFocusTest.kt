@@ -118,6 +118,24 @@ class GateFocusTest {
         assertFalse(g.requestEndFocus("nope", 7 * min))
     }
 
+    @Test fun aWindowEndedThroughTheGateIsNeverAddedAgain() {
+        val g = gate()
+        g.addFocusWindow(spec(length = 4 * hour), 0)
+        g.requestEndFocus("f1", 0)
+        assertTrue(g.completePending(PendingWeaken.EndFocus("f1"), 6 * min))
+        assertEquals(listOf("f1"), saved.last().endedFocusIds)
+        // The same command again (a replay) is refused; it survives a restart.
+        assertFalse(g.addFocusWindow(spec(length = 4 * hour), 7 * min))
+        assertFalse(GateController(BlockListCodec.decode(BlockListCodec.encode(g.list)), 1) {}.addFocusWindow(spec(length = 4 * hour), 0))
+        assertTrue(g.addFocusWindow(spec(id = "f2", length = 4 * hour), 7 * min))
+    }
+
+    @Test fun theEndedWindowRecordIsCapped() {
+        val many = (0 until FocusWindow.MAX_ENDED_IDS + 10).map { "e$it" }
+        val list = BlockList(endedFocusIds = many).normalized()
+        assertEquals(many.takeLast(FocusWindow.MAX_ENDED_IDS), list.endedFocusIds)
+    }
+
     @Test fun turningBlockingOffKeepsTheWindow() {
         val g = gate(BlockList(blockingOn = true).withDomain("reddit.com")!!)
         g.addFocusWindow(spec(length = 4 * hour), 0)

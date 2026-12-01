@@ -89,4 +89,30 @@ class FirestoreClientTest {
             assertEquals(403, e.status)
         }
     }
+
+    @Test fun ackedIdsBatchReadsThisPhonesAcks() {
+        val root = "projects/nell-abc/databases/(default)/documents"
+        val http = FakeTransport(
+            mutableListOf(
+                200 to """[{"found":{"name":"$root/devices/android/acks/c1","fields":{"result":{"stringValue":"applied"}}},"readTime":"2026-12-01T00:00:00Z"},{"missing":"$root/devices/android/acks/c2","readTime":"2026-12-01T00:00:00Z"}]""",
+            ),
+        )
+        val acked = FirestoreClient("nell-abc", http, { "id1" }).ackedIds(listOf("c1", "c2"))
+        assertEquals(setOf("c1"), acked)
+        assertEquals("https://firestore.googleapis.com/v1/$root:batchGet", http.requests[0].url)
+        assertEquals("""["$root/devices/android/acks/c1","$root/devices/android/acks/c2"]""", http.json(0)["documents"].toString())
+    }
+
+    @Test fun ackedIdsReadsInChunksAndFailsLoudly() {
+        val http = FakeTransport(mutableListOf(200 to "[]", 200 to "[]"))
+        FirestoreClient("nell-abc", http, { "id1" }).ackedIds((0 until FirestoreClient.BATCH_GET_MAX + 1).map { "c$it" })
+        assertEquals(2, http.requests.size)
+        val denied = FakeTransport(mutableListOf(403 to """{"error":{"message":"PERMISSION_DENIED"}}"""))
+        try {
+            FirestoreClient("nell-abc", denied, { "id1" }).ackedIds(listOf("c1"))
+            fail("expected an error")
+        } catch (e: SyncException) {
+            assertEquals(403, e.status)
+        }
+    }
 }

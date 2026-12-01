@@ -36,6 +36,7 @@ class FocusClockSafetyTest {
     /** A Firestore whose replies carry the server's time [serverNow] and one focus window from [start] to [end]. */
     private class OneWindow(val serverNow: Long, val start: Long, val end: Long) : FirestoreApi {
         override fun commit(writes: List<FsWrite>) {}
+        override fun ackedIds(ids: List<String>): Set<String> = emptySet()
         override fun commands(sinceCreatedAt: Long, after: CommandCursor?, limit: Int): CommandPage {
             val doc = FsDocument(
                 "f1",

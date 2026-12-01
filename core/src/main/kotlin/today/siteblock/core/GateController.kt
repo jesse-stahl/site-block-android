@@ -62,9 +62,10 @@ class GateController(
     /**
      * Accept a focus window from nell. Strengthen: instant. True if it is (now) listed; false if it has no targets,
      * isn't 0-12 hours long, is already over by the server's time, starts more than 7 days ahead (see
-     * FocusWindow.from), or the list is full.
+     * FocusWindow.from), was ended early through the gate before (a replayed command), or the list is full.
      */
     fun addFocusWindow(spec: FocusWindowSpec, now: Long): Boolean {
+        if (spec.id in list.endedFocusIds) return false
         if (list.focusWindows.any { it.id == spec.id }) return true
         val length = spec.endsAtMs - spec.startsAtMs
         if (spec.targets.isEmpty() || length <= 0 || length > CommandParser.MAX_FOCUS_MS) return false
@@ -141,7 +142,7 @@ class GateController(
 
     /**
      * After a sync: re-anchors every listed window against the server's time [serverNowMs] (FocusWindow.reanchored).
-     * Strengthen only: an end can move later, never earlier, and a start never moves. True if anything changed.
+     * Strengthen only: a start can only move earlier (back to nell's start), a length only grow. True if anything changed.
      */
     fun reanchorFocus(serverNowMs: Long, now: Long): Boolean {
         val next = list.focusWindows.map { it.reanchored(serverNowMs, now, bootCount) }
@@ -175,7 +176,7 @@ class GateController(
                 list.copy(filterPause = FilterPause(expected.duration.millis?.let { now + it }, bootCount)),
             )
             is PendingWeaken.Whitelist -> list.withWhitelisted(expected.packageId, expected.label)?.let { commit(it) }
-            is PendingWeaken.EndFocus -> commit(list.copy(focusWindows = list.focusWindows.filterNot { it.id == expected.windowId }))
+            is PendingWeaken.EndFocus -> commit(list.withFocusEnded(expected.windowId))
         }
         return true
     }

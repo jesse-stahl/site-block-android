@@ -18,6 +18,11 @@ data class BlockList(
     val whitelist: List<WhitelistedApp> = WhitelistedApp.DEFAULTS,
     /** Focus windows from nell (sync). Each blocks its targets until it ends by itself. */
     val focusWindows: List<FocusWindow> = emptyList(),
+    /**
+     * Ids of focus windows ended early through the gate (the last [FocusWindow.MAX_ENDED_IDS]). A window with one of
+     * these ids is never added again, so a replayed command can't undo ending it.
+     */
+    val endedFocusIds: List<String> = emptyList(),
 ) {
     fun item(id: String): BlockItem? = items.firstOrNull { it.id == id }
 
@@ -74,11 +79,18 @@ data class BlockList(
         return copy(whitelist = whitelist.filterNot { it.packageId == packageId })
     }
 
-    /** Adds a focus window (strengthen). Null if one with that id is already listed or the list is full. */
+    /**
+     * Adds a focus window (strengthen). Null if one with that id is already listed, was ended early through the gate,
+     * or the list is full.
+     */
     fun withFocus(window: FocusWindow): BlockList? {
-        if (focusWindows.any { it.id == window.id } || focusWindows.size >= FocusWindow.MAX_WINDOWS) return null
+        if (focusWindows.any { it.id == window.id } || window.id in endedFocusIds || focusWindows.size >= FocusWindow.MAX_WINDOWS) return null
         return copy(focusWindows = focusWindows + window)
     }
+
+    /** Drops focus window [id] (ended early through the gate) and remembers its id. */
+    fun withFocusEnded(id: String): BlockList =
+        copy(focusWindows = focusWindows.filterNot { it.id == id }, endedFocusIds = (endedFocusIds - id + id).takeLast(FocusWindow.MAX_ENDED_IDS))
 
     /** Repair anything a hand-edited or older file might contain. */
     fun normalized(): BlockList {
@@ -90,6 +102,7 @@ data class BlockList(
             settings = settings.clamped(),
             whitelist = whitelist.filter { WhitelistedApp.isAllowed(it.packageId) }.distinctBy { it.packageId },
             focusWindows = focusWindows.distinctBy { it.id }.takeLast(FocusWindow.MAX_WINDOWS),
+            endedFocusIds = endedFocusIds.distinct().takeLast(FocusWindow.MAX_ENDED_IDS),
         )
     }
 }

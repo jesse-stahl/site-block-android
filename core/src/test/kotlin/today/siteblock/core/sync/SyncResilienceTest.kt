@@ -24,6 +24,8 @@ class SyncResilienceTest {
             usageWrites += writes.count { it.path.contains("/usage/") }
         }
 
+        override fun ackedIds(ids: List<String>): Set<String> = emptySet()
+
         override fun commands(sinceCreatedAt: Long, after: CommandCursor?, limit: Int): CommandPage {
             queried++
             val doc = FsDocument(

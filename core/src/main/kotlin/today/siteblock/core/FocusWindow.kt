@@ -20,7 +20,8 @@ import today.siteblock.core.sync.FocusWindowSpec
  *
  * It starts once [startDelayMs] of protected time has passed and is over only after a further [durationMs] (never
  * more than 12 hours), or when it is ended through the gate. Each sync re-anchors it against the server's time
- * ([reanchored]), which can only move its end later. Changing the clock, with or without a reboot, therefore can't
+ * ([reanchored]): a start the phone's off time pushed past nell's start comes back to it, the length never shrinks and
+ * the end is never before nell's end. Changing the clock, with or without a reboot, therefore can't
  * end, pause or shorten a window.
  */
 @Serializable
@@ -64,16 +65,22 @@ data class FocusWindow(
     }
 
     /**
-     * Re-anchors against the server's time [serverNowMs] (at monotonic [now]): if nell's end ([endsAtMs]) is further
-     * away than this window's own end, its duration grows to reach it, capped at [MAX_DURATION_MS] in all. Never moves
-     * the start, never moves the end earlier and never revives a window that is over. Returns this if nothing changes.
+     * Re-anchors against the server's time [serverNowMs] (at monotonic [now]). Strengthen only:
+     * - Start: never later, and earlier if the time the phone was off (not counted) has pushed it past nell's start:
+     *   startDelay = min(startDelay, elapsed + max(0, [startsAtMs] - serverNow)). Once started it doesn't move.
+     * - Length: never shorter. If nell's end ([endsAtMs]) is further away than this window's own end, it grows to
+     *   reach it, capped at [MAX_DURATION_MS] in all. So it always runs its full length and never ends before nell's end.
+     * Never revives a window that is over. Returns this if nothing changes.
      */
     fun reanchored(serverNowMs: Long, now: Long, currentBoot: Int): FocusWindow {
         if (isOver(now, currentBoot)) return this
+        val elapsed = elapsedAt(now, currentBoot)
+        val start = minOf(startAt, elapsed + (startsAtMs - serverNowMs).coerceAtLeast(0))
+        val length = durationMs.coerceIn(0, MAX_DURATION_MS)
         val serverRemaining = endsAtMs - serverNowMs
-        if (serverRemaining <= 0) return this
-        val wanted = (elapsedAt(now, currentBoot) + serverRemaining - startAt).coerceAtMost(MAX_DURATION_MS)
-        return if (wanted > durationMs.coerceIn(0, MAX_DURATION_MS)) copy(durationMs = wanted) else this
+        val wanted = if (serverRemaining > 0) (elapsed + serverRemaining - start).coerceAtMost(MAX_DURATION_MS) else 0
+        if (start >= startAt && wanted <= length) return this
+        return copy(startDelayMs = start, durationMs = if (wanted > length) wanted else durationMs)
     }
 
     /** Folds the protected time so far into [elapsedMs] and restarts counting from [now] in [currentBoot]. */
@@ -82,6 +89,8 @@ data class FocusWindow(
 
     companion object {
         const val MAX_WINDOWS = 50
+        /** How many ids of windows ended early through the gate are remembered (so a replay can't add one back). */
+        const val MAX_ENDED_IDS = 200
         const val MAX_DURATION_MS = CommandParser.MAX_FOCUS_MS
         /** A window may start at most this far ahead (by the server's time); farther ones are refused. */
         const val MAX_LEAD_MS = CommandParser.MAX_FOCUS_LEAD_MS

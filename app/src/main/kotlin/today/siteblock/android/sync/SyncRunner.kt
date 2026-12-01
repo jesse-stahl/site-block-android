@@ -56,6 +56,10 @@ class SyncRunner(context: Context, private val repository: BlockListRepository) 
     private var auth: DeviceAuth? = null
     private var engine: SyncEngine? = null
 
+    /**
+     * A sync-state.json that can't be read loads as no history. That never replays what was handled: the engine skips
+     * every command this phone already acked and refuses blocks older than SyncEngine.STALE_MS.
+     */
     private val stateStore = object : SyncStateStore {
         override fun load(): SyncState = try {
             stateFile.read()?.let { json.decodeFromString(SyncState.serializer(), it) } ?: SyncState()
@@ -67,7 +71,7 @@ class SyncRunner(context: Context, private val repository: BlockListRepository) 
             try {
                 stateFile.write(json.encodeToString(SyncState.serializer(), state))
             } catch (e: IOException) {
-                // The next pass retries; losing state only means re-applying idempotent commands.
+                // The next pass saves again; until then the acks on the server keep handled commands from re-applying.
             }
         }
     }
@@ -91,8 +95,10 @@ class SyncRunner(context: Context, private val repository: BlockListRepository) 
     }
 
     /**
-     * Saves the settings (a different project signs out first and starts the sync state afresh), signs in, then
-     * syncs. Usage counting starts at a successful sign-in, from an empty ledger. The password is never stored.
+     * Saves the settings (a different project signs out first), signs in, then syncs. The sync state only moves to the
+     * new project once that first pass runs after a successful sign-in (each project keeps its own handled commands, so
+     * switching back replays nothing); a failed sign-in leaves it as it was. Usage counting starts at a successful
+     * sign-in, from an empty ledger. The password is never stored.
      */
     suspend fun signIn(projectId: String, apiKey: String, password: String) {
         val next = SyncConfig(projectId.trim(), apiKey.trim())
@@ -158,6 +164,8 @@ class SyncRunner(context: Context, private val repository: BlockListRepository) 
             }
             // Signed in by an older version: counting starts now (never from before).
             repository.followSyncSignIn(true)
+            // Another project than the saved state's: its usage is new, so every kept hour goes up again.
+            if (engine.projectChanged) repository.forgetUsageUploads()
             _status.value = _status.value.copy(busy = true, signedIn = true)
             try {
                 val uploads = if (forceUsage || engine.usageDue()) repository.pendingUsageUploads() else null
@@ -194,8 +202,6 @@ class SyncRunner(context: Context, private val repository: BlockListRepository) 
         val client = FirestoreClient(config.projectId, http, { auth.idToken() }, { auth.invalidate() })
         // The wall clock only paces usage uploads; focus windows are checked against the server's time.
         val engine = SyncEngine(client, stateStore, appVersion, config.projectId) { System.currentTimeMillis() }
-        // Another project: its commands and usage are new, so the cursor, seen ids and upload marks start afresh.
-        if (engine.projectChanged) repository.forgetUsageUploads()
         this.auth = auth
         this.engine = engine
         _status.value = _status.value.copy(lastSyncAt = engine.state.lastSyncAt, lastError = engine.state.lastError)

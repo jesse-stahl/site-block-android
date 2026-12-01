@@ -92,6 +92,10 @@ The package shown must be in `GuardRules.guardedPackages` (Samsung uses `com.and
 | 5b.6e | Block `googleapis.com` by hand with blocking on, then tap Sync now | Sync still works (SiteBlock bypasses its own filter); Chrome can't reach `googleapis.com` |
 | 5b.6f | During a window, power off from the power menu, wait 10 minutes, power on | The window resumes where it was at power-off and runs 10 minutes later than planned |
 | 5b.6g | Set the phone's clock back a day, browse for a minute, wait for a sync | The heartbeat (`lastSeenAt`) updates and the usage hour appears |
+| 5b.6h | Have nell start a window 2 hours ahead; power off the phone right after it arrives and power on at the planned start | Within 5 minutes of the next sync the window is on, and it ends at about nell's end time, never earlier |
+| 5b.6i | Turn on airplane mode right after nell sends a focus window (so the ack fails), end it early through the gate, turn airplane mode off, tap Sync now | The window stays ended; its ack then shows `applied` |
+| 5b.6j | Have nell block a site, remove it through the gate, then sign in to another Firebase project and back | The site doesn't come back |
+| 5b.6k | Remove a site nell blocked through the gate, then delete `sync-state.json` (`adb shell run-as today.siteblock.android rm files/sync-state.json`) and tap Sync now | The site doesn't come back |
 | 5b.7 | Delete a command in the Firebase console | Nothing changes on the phone |
 | 5b.8 | Sign out | `sync-token.bin` is gone (`adb shell run-as today.siteblock.android ls files`) and `usage.json` holds no hours |
 | 5b.9 | Browse while signed out, then sign in and sync | No usage document for the time before the sign-in |
