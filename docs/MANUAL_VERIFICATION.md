@@ -75,6 +75,31 @@ The package shown must be in `GuardRules.guardedPackages` (Samsung uses `com.and
 | 5.2 | Turn on another VPN app while the filter runs (blocking off first, then on) | "Web filter stopped" notification; status shows the gap |
 | 5.3 | Turn Accessibility off (blocking off) then turn blocking on | Status warns that app blocking is off |
 
+## 5b. nell sync
+
+| # | Do this | Expect |
+| --- | --- | --- |
+| 5b.1 | nell sync → enter project id, Web API key, device password → Sign in | Status shows "Last synced" |
+| 5b.2 | Browse in Chrome for a few minutes; after 15 minutes check the Firebase console | `devices/android/usage/<hour>` holds only `hour`, `apps`, `domains`, `submittedAt` |
+| 5b.3 | Have nell block a site and an app | Both appear within 5 minutes; the acks say `applied` |
+| 5b.4 | Have nell start a 15-minute focus window with blocking off | The site and app are blocked and the settings guard is on; both end by themselves |
+| 5b.5 | During a window, tap "End early…" | Needs the full wait and PIN |
+| 5b.6 | During a window, move the phone's clock forward 5 hours, restart the phone, then set the clock back a day | The window stays on through all of it and ends only after its full length (plus the time the phone was off) |
+| 5b.6a | Set the phone's clock 5 hours fast, then have nell start a 1-hour window | It's applied and runs the full hour |
+| 5b.6b | Have nell start a focus window with blocking off, then tap **Pause web filter…** | The pause goes through the wait and PIN |
+| 5b.6c | Have nell block `com.android.settings`, `com.google.android.gms`, `com.android.keychain` or the launcher | Nothing is added; the ack says `ignored` |
+| 5b.6d | Have nell block `googleapis.com`, then `google.com` | Nothing is added; both acks say `ignored`; sync keeps working |
+| 5b.6e | Block `googleapis.com` by hand with blocking on, then tap Sync now | Sync still works (SiteBlock bypasses its own filter); Chrome can't reach `googleapis.com` |
+| 5b.6f | During a window, power off from the power menu, wait 10 minutes, power on | The window resumes where it was at power-off and runs 10 minutes later than planned |
+| 5b.6g | Set the phone's clock back a day, browse for a minute, wait for a sync | The heartbeat (`lastSeenAt`) updates and the usage hour appears |
+| 5b.6h | Have nell start a window 2 hours ahead; power off the phone right after it arrives and power on at the planned start | Within 5 minutes of the next sync the window is on, and it ends at about nell's end time, never earlier |
+| 5b.6i | Turn on airplane mode right after nell sends a focus window (so the ack fails), end it early through the gate, turn airplane mode off, tap Sync now | The window stays ended; its ack then shows `applied` |
+| 5b.6j | Have nell block a site, remove it through the gate, then sign in to another Firebase project and back | The site doesn't come back |
+| 5b.6k | Remove a site nell blocked through the gate, then delete `sync-state.json` (`adb shell run-as today.siteblock.android rm files/sync-state.json`) and tap Sync now | The site doesn't come back |
+| 5b.7 | Delete a command in the Firebase console | Nothing changes on the phone |
+| 5b.8 | Sign out | `sync-token.bin` is gone (`adb shell run-as today.siteblock.android ls files`) and `usage.json` holds no hours |
+| 5b.9 | Browse while signed out, then sign in and sync | No usage document for the time before the sign-in |
+
 ## 6. Speed
 
 Run fast.com with blocking off, then on. Download speed should be the same. Browsing should feel the same.

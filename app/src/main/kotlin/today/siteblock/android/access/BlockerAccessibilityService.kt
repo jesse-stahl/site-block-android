@@ -1,9 +1,11 @@
 package today.siteblock.android.access
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -16,6 +18,7 @@ import today.siteblock.android.repository
 import today.siteblock.android.system.Notifier
 import today.siteblock.core.Enforcement
 import today.siteblock.core.GuardRules
+import today.siteblock.core.usage.BrowserUrlBars
 
 /** Blocks listed apps by package name (installed or reinstalled alike) and guards SiteBlock's off-switches. */
 class BlockerAccessibilityService : AccessibilityService() {
@@ -25,6 +28,12 @@ class BlockerAccessibilityService : AccessibilityService() {
     private var lastToast = 0L
     private val handler = Handler(Looper.getMainLooper())
     private val trailingGuardCheck = Runnable { guardCheck() }
+    private val sampleUsage = object : Runnable {
+        override fun run() {
+            recordForeground()
+            handler.postDelayed(this, SAMPLE_MS)
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -32,13 +41,16 @@ class BlockerAccessibilityService : AccessibilityService() {
         Notifier.clear(this, Notifier.ID_ACCESSIBILITY)
         // When blocking turns on or the list grows, catch an already-open blocked app.
         scope.launch { repository.enforcement.collect { checkActiveWindow() } }
+        handler.removeCallbacks(sampleUsage)
+        handler.postDelayed(sampleUsage, SAMPLE_MS)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         val pkg = event.packageName?.toString() ?: return
         if (pkg == packageName) return
         val enforcement = repository.enforcement.value
-        if (!enforcement.blockingOn) return
+        // The guard can be on while nothing is blocked (a focus window still to come); appPackages is empty then.
+        if (!enforcement.guardActive) return
 
         if (pkg in enforcement.appPackages) {
             // With notificationTimeout > 0 the system keeps only the latest pending event per type,
@@ -64,7 +76,7 @@ class BlockerAccessibilityService : AccessibilityService() {
     /** Inspect whatever window is active now (not the event's, which may be stale). */
     private fun guardCheck() {
         val enforcement = repository.enforcement.value
-        if (!enforcement.blockingOn) return
+        if (!enforcement.guardActive) return
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString() ?: return
         if (pkg !in GuardRules.guardedPackages) return
@@ -84,7 +96,7 @@ class BlockerAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         repository.setAccessibilityConnected(false)
-        if (repository.enforcement.value.blockingOn) {
+        if (repository.enforcement.value.guardActive) {
             Notifier.showProblem(
                 this,
                 Notifier.ID_ACCESSIBILITY,
@@ -97,15 +109,35 @@ class BlockerAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         handler.removeCallbacks(trailingGuardCheck)
+        handler.removeCallbacks(sampleUsage)
         scope.cancel()
         super.onDestroy()
     }
 
     private fun checkActiveWindow() {
         val enforcement = repository.enforcement.value
-        if (!enforcement.blockingOn) return
+        if (!enforcement.enforcing) return
         val pkg = rootInActiveWindow?.packageName?.toString() ?: return
         if (pkg != packageName && pkg in enforcement.appPackages) block(pkg)
+    }
+
+    /**
+     * Every 5 s while signed in to nell sync and the screen is on and unlocked: 5 s to the front app and, for a
+     * browser, to the host in its address bar (skipped while it is being edited). Only the package name and host are
+     * passed on. Signed out, nothing is read at all.
+     */
+    private fun recordForeground() {
+        if (!repository.usageCollecting) return
+        val power = getSystemService(PowerManager::class.java)
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        if (power?.isInteractive != true || keyguard?.isKeyguardLocked == true) return
+        val root = rootInActiveWindow ?: return
+        val pkg = root.packageName?.toString() ?: return
+        if (pkg == packageName) return
+        val host = BrowserUrlBars.viewIds[pkg]?.let { id ->
+            root.findAccessibilityNodeInfosByViewId(id).firstOrNull { !it.isFocused }?.text?.toString()
+        }?.let { BrowserUrlBars.hostFrom(it) }
+        repository.recordUsage(pkg, host, (SAMPLE_MS / 1000).toInt())
     }
 
     private fun block(pkg: String) {
@@ -146,5 +178,6 @@ class BlockerAccessibilityService : AccessibilityService() {
         private const val GUARD_THROTTLE_MS = 300L
         private const val TOAST_GAP_MS = 3_000L
         private const val MAX_NODES = 400
+        private const val SAMPLE_MS = 5_000L
     }
 }

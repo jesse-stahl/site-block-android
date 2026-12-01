@@ -18,11 +18,12 @@ import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import today.siteblock.android.repository
+import today.siteblock.android.syncRunner
 import today.siteblock.android.system.DeviceCredential
 import today.siteblock.android.system.SetupChecks
 import today.siteblock.android.system.SetupStatus
 
-private enum class Screen { HOME, ADD, TIMERS, SETUP, WHITELIST }
+private enum class Screen { HOME, ADD, TIMERS, SETUP, WHITELIST, SYNC }
 
 /** FragmentActivity (not ComponentActivity) because BiometricPrompt needs one. */
 class MainActivity : FragmentActivity() {
@@ -45,11 +46,13 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         setup = SetupChecks.read(this)
         repository.retryEnforcement() // in the foreground, so starting the VPN service is always allowed
+        syncRunner.syncSoon()
     }
 
     @Composable
     private fun AppRoot() {
         val state by repository.state.collectAsStateWithLifecycle()
+        val syncStatus by syncRunner.status.collectAsStateWithLifecycle()
         var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
         BackHandler(enabled = screen != Screen.HOME) { screen = Screen.HOME }
         val back = { screen = Screen.HOME }
@@ -73,6 +76,8 @@ class MainActivity : FragmentActivity() {
                     openTimers = { screen = Screen.TIMERS },
                     openSetup = { screen = Screen.SETUP },
                     openWhitelist = { screen = Screen.WHITELIST },
+                    requestEndFocus = { repository.requestEndFocus(it) },
+                    openSync = { screen = Screen.SYNC },
                 ),
             )
             Screen.ADD -> AddScreen(
@@ -101,6 +106,7 @@ class MainActivity : FragmentActivity() {
                 onRefresh = { setup = SetupChecks.read(this) },
                 onBack = back,
             )
+            Screen.SYNC -> SyncScreen(status = syncStatus, runner = syncRunner, onBack = back)
         }
     }
 

@@ -26,7 +26,7 @@ fun TimersScreen(state: UiState, onWait: (Int) -> Unit, onConfirm: (Int) -> Unit
             Text("Timers", style = MaterialTheme.typography.titleLarge)
         }
         Text("Anything that weakens blocking makes you wait, then confirm within a window, then enter your PIN.")
-        if (!enabled) Text("You can change these only while blocking is OFF and nothing is pending.", color = MaterialTheme.colorScheme.error)
+        if (!enabled) Text("You can change these only while blocking is OFF, nothing is pending and no focus window is listed.", color = MaterialTheme.colorScheme.error)
         Stepper(
             title = "Wait before you can confirm",
             value = "${s.waitMinutes} min",

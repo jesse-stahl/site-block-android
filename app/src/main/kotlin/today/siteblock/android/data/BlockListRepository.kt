@@ -20,30 +20,42 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import today.siteblock.android.system.PrivateDnsCheck
 import today.siteblock.android.system.ServiceNames
+import today.siteblock.android.system.SystemApps
 import today.siteblock.core.AttemptCoalescer
 import today.siteblock.core.AttemptLog
 import today.siteblock.core.BlockList
 import today.siteblock.core.BlockListCodec
 import today.siteblock.core.CatalogEntry
 import today.siteblock.core.Enforcement
+import today.siteblock.core.EnforcementPolicy
 import today.siteblock.core.GateController
+import today.siteblock.core.GateStrengthenTarget
 import today.siteblock.core.ItemSource
 import today.siteblock.core.PauseDuration
 import today.siteblock.core.PendingWeaken
+import today.siteblock.core.sync.FocusWindowSpec
+import today.siteblock.core.sync.StrengthenOnlyTarget
+import today.siteblock.core.usage.UsageLedger
+import today.siteblock.core.usage.UsageMeter
+import today.siteblock.core.usage.UsageUpload
 
 /**
  * Single owner of SiteBlock's state. MAIN-THREAD ONLY for every public method. Persists the
- * block list to filesDir/blocklist.json on every change, ticks the friction gate, publishes
+ * block list to filesDir/blocklist.json on every change (a listed focus window's running time at most once a minute,
+ * and at shutdown: see GateController.tick), ticks the friction gate, publishes
  * [state] for the UI and [enforcement] for the services, and starts/stops the VPN service when
- * the web filter should switch on or off.
+ * the web filter should switch on or off. [clock] is SystemClock.elapsedRealtime() (deep sleep included): every
+ * blocking rule, focus windows included, runs on it. [wallClock] only stamps usage hours.
  */
 class BlockListRepository(
     private val context: Context,
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
+    private val wallClock: () -> Long = { System.currentTimeMillis() },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val listFile = JsonFile(File(context.filesDir, "blocklist.json"))
     private val attemptsFile = JsonFile(File(context.filesDir, "attempts.json"))
+    private val usageFile = JsonFile(File(context.filesDir, "usage.json"))
     private val bootCount = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val coalescer = AttemptCoalescer()
@@ -53,6 +65,8 @@ class BlockListRepository(
     private var lastFilterActive: Boolean? = null
     private var attempts: AttemptLog = loadAttempts()
     private val controller = GateController(loadList(), bootCount) { save(it) }
+    private val usage = UsageMeter(loadUsage())
+    private var unsavedSamples = 0
 
     private val _enforcement = MutableStateFlow(controller.enforcement(clock()))
     /** What the services must enforce right now. Safe to read from any thread. */
@@ -60,6 +74,19 @@ class BlockListRepository(
 
     private val _state = MutableStateFlow(buildState(clock()))
     val state: StateFlow<UiState> = _state.asStateFlow()
+
+    /**
+     * What nell's synced commands may do: add, resume, turn on, schedule a focus window. There is no way from here
+     * to remove, pause, turn off or end anything early, nor to block a system or home screen app. Main thread only.
+     */
+    val remoteTarget: StrengthenOnlyTarget = object : StrengthenOnlyTarget {
+        private val gate = GateStrengthenTarget(controller, clock) { SystemApps.isProtected(context, it) }
+        override fun remoteAddDomain(host: String): Boolean = actNow { gate.remoteAddDomain(host) }
+        override fun remoteAddApp(packageId: String): Boolean = actNow { gate.remoteAddApp(packageId) }
+        override fun remoteTurnOn(): Boolean = actNow { gate.remoteTurnOn() }
+        override fun remoteAddFocusWindow(spec: FocusWindowSpec): Boolean = actNow { gate.remoteAddFocusWindow(spec) }
+        override fun remoteReanchorFocus(serverNowMs: Long): Boolean = actNow { gate.remoteReanchorFocus(serverNowMs) }
+    }
 
     /** Start ticking: every second while a gate is pending, otherwise every 15 s (or when poked). */
     fun start() {
@@ -91,11 +118,20 @@ class BlockListRepository(
     fun requestRemove(itemId: String): Boolean = act { controller.requestRemove(itemId, clock()) }
     fun requestPauseFilter(duration: PauseDuration): Boolean = act { controller.requestPauseFilter(duration, clock()) }
     fun requestWhitelist(packageId: String, label: String): Boolean = act { controller.requestWhitelist(packageId, label, clock()) }
+    fun requestEndFocus(windowId: String): Boolean = act { controller.requestEndFocus(windowId, clock()) }
     fun cancelPending(): Boolean = act { controller.cancelPending(); true }
     fun canConfirmNow(): Boolean = controller.canConfirm(clock())
 
     /** Call only after the PIN prompt succeeded. */
     fun completePending(expected: PendingWeaken): Boolean = act { controller.completePending(expected, clock()) }
+
+    /**
+     * Android announced a shutdown or reboot: save every focus window's protected time now, so a clean restart loses
+     * only the time the phone is off (see FocusWindow).
+     */
+    fun checkpointFocusNow() {
+        controller.checkpointFocus(clock())
+    }
 
     /** Re-push enforcement to the system (e.g. after the user grants a permission, or on app resume). */
     fun retryEnforcement() {
@@ -124,6 +160,39 @@ class BlockListRepository(
     fun labelFor(packageId: String): String =
         controller.list.items.firstOrNull { packageId in it.packages }?.label ?: packageId
 
+    // ---- usage totals (package names and site names per hour; nothing else), only while signed in to nell sync ----
+
+    /** True only while signed in to nell sync: the accessibility service samples nothing otherwise. */
+    val usageCollecting: Boolean get() = usage.isCollecting
+
+    /** Signed in: start counting from now with an empty ledger, so nothing from before the sign-in is ever sent. */
+    fun startUsage() {
+        usage.startCollecting(wallClock())
+        saveUsage()
+    }
+
+    /** Keeps usage in step with the sign-in state; signed out stops counting and deletes everything not yet sent. */
+    fun followSyncSignIn(signedIn: Boolean) {
+        if (usage.follow(signedIn, wallClock())) saveUsage()
+    }
+
+    /** Adds [seconds] of foreground use of [packageId] and, for a browser, of the site in its address bar. */
+    fun recordUsage(packageId: String, host: String?, seconds: Int) {
+        if (!usage.record(packageId, host, seconds, wallClock())) return
+        unsavedSamples += 1
+        if (unsavedSamples >= SAMPLES_PER_SAVE) saveUsage()
+    }
+
+    fun pendingUsageUploads(): List<UsageUpload> {
+        usage.prune(wallClock())
+        return usage.pendingUploads(wallClock())
+    }
+
+    fun markUsageUploaded(uploads: List<UsageUpload>) {
+        usage.markUploaded(uploads)
+        saveUsage()
+    }
+
     // ---- runtime status reported by services ----
 
     fun setVpnRunning(running: Boolean, error: String?) {
@@ -143,6 +212,29 @@ class BlockListRepository(
         poke()
         return result
     }
+
+    /** Like act, for code outside the inline call sites (the remote target). */
+    private fun actNow(block: () -> Boolean): Boolean {
+        val result = block()
+        poke()
+        return result
+    }
+
+    private fun saveUsage() {
+        unsavedSamples = 0
+        try {
+            usageFile.write(UsageMeter.encode(usage.ledger))
+        } catch (e: IOException) {
+            // Usage is best-effort; blocking never depends on it.
+        }
+    }
+
+    private fun loadUsage(): UsageLedger =
+        try {
+            usageFile.read()?.let { UsageMeter.decode(it) } ?: UsageLedger()
+        } catch (e: IOException) {
+            UsageLedger()
+        }
 
     private fun poke() {
         publish()
@@ -175,6 +267,9 @@ class BlockListRepository(
             privateDnsStrict = PrivateDnsCheck.isStrict(context),
             problem = problem,
             attemptsToday = if (attempts.day == today) attempts.counts else emptyMap(),
+            focusWindows = list.focusWindows,
+            activeFocusIds = EnforcementPolicy.activeFocus(list, now, bootCount).map { it.id }.toSet(),
+            focusRemainingMs = list.focusWindows.associate { it.id to it.remainingMs(now, bootCount) },
         )
     }
 
@@ -244,4 +339,9 @@ class BlockListRepository(
         } catch (e: IOException) {
             AttemptLog()
         }
+
+    private companion object {
+        /** Save usage about once a minute (12 samples of 5 s), not on every sample. */
+        const val SAMPLES_PER_SAVE = 12
+    }
 }
