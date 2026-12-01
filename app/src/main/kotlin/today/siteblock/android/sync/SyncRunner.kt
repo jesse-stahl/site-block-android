@@ -1,0 +1,193 @@
+package today.siteblock.android.sync
+
+import android.content.Context
+import java.io.File
+import java.io.IOException
+import java.security.GeneralSecurityException
+import java.security.ProviderException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import today.siteblock.android.data.BlockListRepository
+import today.siteblock.android.data.JsonFile
+import today.siteblock.core.sync.DeviceAuth
+import today.siteblock.core.sync.FirestoreClient
+import today.siteblock.core.sync.SyncConfig
+import today.siteblock.core.sync.SyncEngine
+import today.siteblock.core.sync.SyncException
+import today.siteblock.core.sync.SyncState
+import today.siteblock.core.sync.SyncStateStore
+
+/** What the "nell sync" screen shows. Never holds the password. */
+data class SyncStatus(
+    val config: SyncConfig = SyncConfig(),
+    val signedIn: Boolean = false,
+    val lastSyncAt: Long? = null,
+    val lastError: String? = null,
+    val busy: Boolean = false,
+)
+
+/**
+ * nell sync on the phone. Every 5 minutes (and after sign-in or when the app opens) it uploads usage when due and
+ * applies nell's commands. Network on Dispatchers.IO; the repository only on the main thread. Commands reach the
+ * block list only through the repository's strengthen-only target.
+ */
+class SyncRunner(context: Context, private val repository: BlockListRepository) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mutex = Mutex()
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val configFile = JsonFile(File(context.filesDir, "sync-config.json"))
+    private val stateFile = JsonFile(File(context.filesDir, "sync-state.json"))
+    private val tokens = KeystoreTokenStore(File(context.filesDir, "sync-token.bin"))
+    private val http = UrlConnectionTransport()
+    private val appVersion: String =
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "dev"
+    private var auth: DeviceAuth? = null
+    private var engine: SyncEngine? = null
+
+    private val stateStore = object : SyncStateStore {
+        override fun load(): SyncState = try {
+            stateFile.read()?.let { json.decodeFromString(SyncState.serializer(), it) } ?: SyncState()
+        } catch (e: Exception) {
+            SyncState()
+        }
+
+        override fun save(state: SyncState) {
+            try {
+                stateFile.write(json.encodeToString(SyncState.serializer(), state))
+            } catch (e: IOException) {
+                // The next pass retries; losing state only means re-applying idempotent commands.
+            }
+        }
+    }
+
+    private val _status = MutableStateFlow(SyncStatus(config = loadConfig()))
+    val status: StateFlow<SyncStatus> = _status.asStateFlow()
+
+    fun start() {
+        rebuild()
+        scope.launch {
+            while (isActive) {
+                syncNow()
+                delay(INTERVAL_MS)
+            }
+        }
+    }
+
+    /** A pass soon, without waiting (app opened). */
+    fun syncSoon() {
+        scope.launch { syncNow() }
+    }
+
+    /** Saves the settings (a different project signs out first), signs in, then syncs. The password is never stored. */
+    suspend fun signIn(projectId: String, apiKey: String, password: String) {
+        val next = SyncConfig(projectId.trim(), apiKey.trim())
+        if (next != _status.value.config) {
+            withContext(Dispatchers.IO) {
+                tokens.save(null)
+                try {
+                    configFile.write(json.encodeToString(SyncConfig.serializer(), next))
+                } catch (e: IOException) {
+                    // Kept in memory for this run; the user can save again.
+                }
+            }
+            _status.value = _status.value.copy(config = next, signedIn = false)
+            rebuild()
+        }
+        val auth = auth ?: run {
+            _status.value = _status.value.copy(lastError = "Enter a valid Firebase project id and Web API key.")
+            return
+        }
+        _status.value = _status.value.copy(busy = true, lastError = null)
+        val error = withContext(Dispatchers.IO) {
+            try {
+                auth.signIn(password)
+                null
+            } catch (e: SyncException) {
+                e.message
+            } catch (e: IOException) {
+                "Offline: ${e.message}"
+            } catch (e: GeneralSecurityException) {
+                "Couldn't store the sign-in securely: ${e.message}"
+            } catch (e: ProviderException) {
+                "Couldn't store the sign-in securely: ${e.message}"
+            }
+        }
+        _status.value = _status.value.copy(busy = false, signedIn = error == null, lastError = error)
+        if (error == null) syncNow(forceUsage = true)
+    }
+
+    fun signOut() {
+        scope.launch {
+            withContext(Dispatchers.IO) { auth?.signOut() ?: tokens.save(null) }
+            _status.value = _status.value.copy(signedIn = false)
+        }
+    }
+
+    suspend fun syncNow(forceUsage: Boolean = false) {
+        mutex.withLock {
+            val engine = engine ?: return
+            val auth = auth ?: return
+            if (!withContext(Dispatchers.IO) { auth.isSignedIn }) {
+                _status.value = _status.value.copy(signedIn = false)
+                return
+            }
+            _status.value = _status.value.copy(busy = true, signedIn = true)
+            try {
+                val uploads = if (forceUsage || engine.usageDue()) repository.pendingUsageUploads() else null
+                val pulled = withContext(Dispatchers.IO) { engine.pull(uploads) }
+                repository.markUsageUploaded(pulled.uploaded)
+                val outcomes = SyncEngine.applyAll(pulled.commands, repository.remoteTarget)
+                withContext(Dispatchers.IO) { engine.finish(outcomes) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = if (e is IOException) "Offline: ${e.message}" else e.message ?: "Sync failed"
+                withContext(Dispatchers.IO) { engine.fail(message) }
+            }
+            val signedIn = withContext(Dispatchers.IO) { auth.isSignedIn }
+            _status.value = _status.value.copy(
+                busy = false,
+                signedIn = signedIn,
+                lastSyncAt = engine.state.lastSyncAt,
+                lastError = engine.state.lastError,
+            )
+        }
+    }
+
+    private fun rebuild() {
+        val config = _status.value.config
+        if (!config.isComplete) {
+            auth = null
+            engine = null
+            return
+        }
+        val auth = DeviceAuth(config, http, tokens) { System.currentTimeMillis() }
+        val client = FirestoreClient(config.projectId, http, { auth.idToken() }, { auth.invalidate() })
+        val engine = SyncEngine(client, stateStore, appVersion) { System.currentTimeMillis() }
+        this.auth = auth
+        this.engine = engine
+        _status.value = _status.value.copy(lastSyncAt = engine.state.lastSyncAt, lastError = engine.state.lastError)
+    }
+
+    private fun loadConfig(): SyncConfig = try {
+        configFile.read()?.let { json.decodeFromString(SyncConfig.serializer(), it) } ?: SyncConfig()
+    } catch (e: Exception) {
+        SyncConfig()
+    }
+
+    companion object {
+        const val INTERVAL_MS = 5 * 60_000L
+    }
+}

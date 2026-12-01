@@ -16,6 +16,8 @@ data class BlockList(
     val filterPause: FilterPause? = null,
     /** Apps that skip the web filter. Adding is a weaken action (gated); removing is instant. */
     val whitelist: List<WhitelistedApp> = WhitelistedApp.DEFAULTS,
+    /** Focus windows from nell (sync). Each blocks its targets until it ends by itself. */
+    val focusWindows: List<FocusWindow> = emptyList(),
 ) {
     fun item(id: String): BlockItem? = items.firstOrNull { it.id == id }
 
@@ -72,6 +74,12 @@ data class BlockList(
         return copy(whitelist = whitelist.filterNot { it.packageId == packageId })
     }
 
+    /** Adds a focus window (strengthen). Null if one with that id is already listed or the list is full. */
+    fun withFocus(window: FocusWindow): BlockList? {
+        if (focusWindows.any { it.id == window.id } || focusWindows.size >= FocusWindow.MAX_WINDOWS) return null
+        return copy(focusWindows = focusWindows + window)
+    }
+
     /** Repair anything a hand-edited or older file might contain. */
     fun normalized(): BlockList {
         val uniqueItems = items.distinctBy { it.id }
@@ -81,6 +89,7 @@ data class BlockList(
             pausedIds = pausedIds.distinct().filter { it in ids },
             settings = settings.clamped(),
             whitelist = whitelist.filter { WhitelistedApp.isAllowed(it.packageId) }.distinctBy { it.packageId },
+            focusWindows = focusWindows.distinctBy { it.id }.takeLast(FocusWindow.MAX_WINDOWS),
         )
     }
 }

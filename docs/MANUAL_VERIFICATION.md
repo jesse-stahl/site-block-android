@@ -75,6 +75,19 @@ The package shown must be in `GuardRules.guardedPackages` (Samsung uses `com.and
 | 5.2 | Turn on another VPN app while the filter runs (blocking off first, then on) | "Web filter stopped" notification; status shows the gap |
 | 5.3 | Turn Accessibility off (blocking off) then turn blocking on | Status warns that app blocking is off |
 
+## 5b. nell sync
+
+| # | Do this | Expect |
+| --- | --- | --- |
+| 5b.1 | nell sync → enter project id, Web API key, device password → Sign in | Status shows "Last synced" |
+| 5b.2 | Browse in Chrome for a few minutes; after 15 minutes check the Firebase console | `devices/android/usage/<hour>` holds only `hour`, `apps`, `domains`, `submittedAt` |
+| 5b.3 | Have nell block a site and an app | Both appear within 5 minutes; the acks say `applied` |
+| 5b.4 | Have nell start a 15-minute focus window with blocking off | The site and app are blocked and the settings guard is on; both end by themselves |
+| 5b.5 | During a window, tap "End early…" | Needs the full wait and PIN |
+| 5b.6 | During a window, move the phone's clock forward 2 hours | The window stays on |
+| 5b.7 | Delete a command in the Firebase console | Nothing changes on the phone |
+| 5b.8 | Sign out | `sync-token.bin` is gone (`adb shell run-as today.siteblock.android ls files`) |
+
 ## 6. Speed
 
 Run fast.com with blocking off, then on. Download speed should be the same. Browsing should feel the same.

@@ -26,10 +26,17 @@ import today.siteblock.core.BlockList
 import today.siteblock.core.BlockListCodec
 import today.siteblock.core.CatalogEntry
 import today.siteblock.core.Enforcement
+import today.siteblock.core.EnforcementPolicy
 import today.siteblock.core.GateController
+import today.siteblock.core.GateStrengthenTarget
 import today.siteblock.core.ItemSource
 import today.siteblock.core.PauseDuration
 import today.siteblock.core.PendingWeaken
+import today.siteblock.core.sync.FocusWindowSpec
+import today.siteblock.core.sync.StrengthenOnlyTarget
+import today.siteblock.core.usage.UsageLedger
+import today.siteblock.core.usage.UsageMeter
+import today.siteblock.core.usage.UsageUpload
 
 /**
  * Single owner of SiteBlock's state. MAIN-THREAD ONLY for every public method. Persists the
@@ -40,10 +47,12 @@ import today.siteblock.core.PendingWeaken
 class BlockListRepository(
     private val context: Context,
     private val clock: () -> Long = { SystemClock.elapsedRealtime() },
+    private val wallClock: () -> Long = { System.currentTimeMillis() },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val listFile = JsonFile(File(context.filesDir, "blocklist.json"))
     private val attemptsFile = JsonFile(File(context.filesDir, "attempts.json"))
+    private val usageFile = JsonFile(File(context.filesDir, "usage.json"))
     private val bootCount = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val coalescer = AttemptCoalescer()
@@ -53,13 +62,27 @@ class BlockListRepository(
     private var lastFilterActive: Boolean? = null
     private var attempts: AttemptLog = loadAttempts()
     private val controller = GateController(loadList(), bootCount) { save(it) }
+    private val usage = UsageMeter(loadUsage())
+    private var unsavedSamples = 0
 
-    private val _enforcement = MutableStateFlow(controller.enforcement(clock()))
+    private val _enforcement = MutableStateFlow(controller.enforcement(clock(), wallClock()))
     /** What the services must enforce right now. Safe to read from any thread. */
     val enforcement: StateFlow<Enforcement> = _enforcement.asStateFlow()
 
     private val _state = MutableStateFlow(buildState(clock()))
     val state: StateFlow<UiState> = _state.asStateFlow()
+
+    /**
+     * What nell's synced commands may do: add, resume, turn on, schedule a focus window. There is no way from here
+     * to remove, pause, turn off or end anything early. Main thread only.
+     */
+    val remoteTarget: StrengthenOnlyTarget = object : StrengthenOnlyTarget {
+        private val gate = GateStrengthenTarget(controller, clock, wallClock)
+        override fun remoteAddDomain(host: String): Boolean = actNow { gate.remoteAddDomain(host) }
+        override fun remoteAddApp(packageId: String): Boolean = actNow { gate.remoteAddApp(packageId) }
+        override fun remoteTurnOn(): Boolean = actNow { gate.remoteTurnOn() }
+        override fun remoteAddFocusWindow(spec: FocusWindowSpec): Boolean = actNow { gate.remoteAddFocusWindow(spec) }
+    }
 
     /** Start ticking: every second while a gate is pending, otherwise every 15 s (or when poked). */
     fun start() {
@@ -91,6 +114,7 @@ class BlockListRepository(
     fun requestRemove(itemId: String): Boolean = act { controller.requestRemove(itemId, clock()) }
     fun requestPauseFilter(duration: PauseDuration): Boolean = act { controller.requestPauseFilter(duration, clock()) }
     fun requestWhitelist(packageId: String, label: String): Boolean = act { controller.requestWhitelist(packageId, label, clock()) }
+    fun requestEndFocus(windowId: String): Boolean = act { controller.requestEndFocus(windowId, clock()) }
     fun cancelPending(): Boolean = act { controller.cancelPending(); true }
     fun canConfirmNow(): Boolean = controller.canConfirm(clock())
 
@@ -124,6 +148,25 @@ class BlockListRepository(
     fun labelFor(packageId: String): String =
         controller.list.items.firstOrNull { packageId in it.packages }?.label ?: packageId
 
+    // ---- usage totals (package names and site names per hour; nothing else) ----
+
+    /** Adds [seconds] of foreground use of [packageId] and, for a browser, of the site in its address bar. */
+    fun recordUsage(packageId: String, host: String?, seconds: Int) {
+        if (!usage.record(packageId, host, seconds, wallClock())) return
+        unsavedSamples += 1
+        if (unsavedSamples >= SAMPLES_PER_SAVE) saveUsage()
+    }
+
+    fun pendingUsageUploads(): List<UsageUpload> {
+        usage.prune(wallClock())
+        return usage.pendingUploads(wallClock())
+    }
+
+    fun markUsageUploaded(uploads: List<UsageUpload>) {
+        usage.markUploaded(uploads)
+        saveUsage()
+    }
+
     // ---- runtime status reported by services ----
 
     fun setVpnRunning(running: Boolean, error: String?) {
@@ -144,6 +187,29 @@ class BlockListRepository(
         return result
     }
 
+    /** Like act, for code outside the inline call sites (the remote target). */
+    private fun actNow(block: () -> Boolean): Boolean {
+        val result = block()
+        poke()
+        return result
+    }
+
+    private fun saveUsage() {
+        unsavedSamples = 0
+        try {
+            usageFile.write(UsageMeter.encode(usage.ledger))
+        } catch (e: IOException) {
+            // Usage is best-effort; blocking never depends on it.
+        }
+    }
+
+    private fun loadUsage(): UsageLedger =
+        try {
+            usageFile.read()?.let { UsageMeter.decode(it) } ?: UsageLedger()
+        } catch (e: IOException) {
+            UsageLedger()
+        }
+
     private fun poke() {
         publish()
         wake.trySend(Unit)
@@ -151,8 +217,9 @@ class BlockListRepository(
 
     private fun publish() {
         val now = clock()
-        controller.tick(now)
-        val e = controller.enforcement(now)
+        val wall = wallClock()
+        controller.tick(now, wall)
+        val e = controller.enforcement(now, wall)
         _enforcement.value = e
         _state.value = buildState(now)
         syncVpn(e)
@@ -160,7 +227,8 @@ class BlockListRepository(
 
     private fun buildState(now: Long): UiState {
         val list = controller.list
-        val e = controller.enforcement(now)
+        val wall = wallClock()
+        val e = controller.enforcement(now, wall)
         val today = LocalDate.now().toString()
         return UiState(
             list = list,
@@ -175,6 +243,8 @@ class BlockListRepository(
             privateDnsStrict = PrivateDnsCheck.isStrict(context),
             problem = problem,
             attemptsToday = if (attempts.day == today) attempts.counts else emptyMap(),
+            focusWindows = list.focusWindows,
+            activeFocusIds = EnforcementPolicy.activeFocus(list, now, bootCount, wall).map { it.id }.toSet(),
         )
     }
 
@@ -244,4 +314,9 @@ class BlockListRepository(
         } catch (e: IOException) {
             AttemptLog()
         }
+
+    private companion object {
+        /** Save usage about once a minute (12 samples of 5 s), not on every sample. */
+        const val SAMPLES_PER_SAVE = 12
+    }
 }

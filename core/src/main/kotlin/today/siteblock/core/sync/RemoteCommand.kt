@@ -1,0 +1,93 @@
+package today.siteblock.core.sync
+
+import kotlinx.serialization.Serializable
+import today.siteblock.core.Domain
+import today.siteblock.core.PackageId
+
+/** What a synced block command can target. Mirrors nell's `BlockTarget` (src/shared/device-sync.ts). */
+@Serializable
+data class BlockTarget(val kind: Kind, val value: String) {
+    @Serializable
+    enum class Kind { DOMAIN, APP }
+}
+
+/** A focus window as nell sent it, before this phone schedules it. Times are wall-clock ms. */
+data class FocusWindowSpec(
+    val id: String,
+    /** The focus template proposal Jesse confirmed once in Telegram. */
+    val templateId: String,
+    val targets: List<BlockTarget>,
+    val startsAtMs: Long,
+    val endsAtMs: Long,
+)
+
+/**
+ * The only three things nell can ask this phone to do. There is deliberately no case that removes, pauses, turns off
+ * or ends anything: weakening stays behind the on-device wait, confirm window and PIN.
+ */
+sealed interface RemoteCommand {
+    data class AddBlock(val target: BlockTarget) : RemoteCommand
+    data object BlockingOn : RemoteCommand
+    data class StartFocus(val spec: FocusWindowSpec) : RemoteCommand
+}
+
+sealed interface CommandDecision {
+    data class Apply(val command: RemoteCommand) : CommandDecision
+    /** Acknowledged as "ignored"; nothing changes on this phone. */
+    data class Ignore(val reason: String) : CommandDecision
+    /** For the Mac only: no ack, nothing changes. */
+    data object NotForThisDevice : CommandDecision
+}
+
+data class ParsedCommand(val id: String, val createdAt: Long, val decision: CommandDecision)
+
+object CommandParser {
+    const val DEVICE_ID = "android"
+    const val MAX_FOCUS_MS = 12 * 3_600_000L
+    const val MAX_FOCUS_TARGETS = 200
+
+    /** Reads one block_commands document. Anything unknown, malformed, foreign or over-long is ignored, never applied. */
+    fun parse(id: String, fields: Map<String, FsValue>, nowMs: Long): ParsedCommand {
+        val createdAt = fields["createdAt"]?.asLong ?: 0L
+        fun decided(decision: CommandDecision) = ParsedCommand(id, createdAt, decision)
+        fun ignore(why: String) = decided(CommandDecision.Ignore(why))
+
+        val devices = fields["devices"]?.asList.orEmpty().mapNotNull { it.asString }
+        if (DEVICE_ID !in devices) return decided(CommandDecision.NotForThisDevice)
+        if (fields["createdBy"]?.asString != "nell") return ignore("not created by nell")
+        return when (fields["type"]?.asString) {
+            "add_block" -> fields["target"]?.asMap?.let { target(it) }
+                ?.let { decided(CommandDecision.Apply(RemoteCommand.AddBlock(it))) }
+                ?: ignore("bad target")
+            "blocking_on" -> decided(CommandDecision.Apply(RemoteCommand.BlockingOn))
+            "focus_window" -> focus(id, createdAt, fields, nowMs)
+            else -> ignore("unknown command type")
+        }
+    }
+
+    private fun focus(id: String, createdAt: Long, fields: Map<String, FsValue>, nowMs: Long): ParsedCommand {
+        fun decided(decision: CommandDecision) = ParsedCommand(id, createdAt, decision)
+        fun ignore(why: String) = decided(CommandDecision.Ignore(why))
+        val start = fields["startsAt"]?.asLong ?: return ignore("bad times")
+        val end = fields["endsAt"]?.asLong ?: return ignore("bad times")
+        if (end <= start || end - start > MAX_FOCUS_MS) return ignore("a focus window must end after it starts and last at most 12 hours")
+        if (end <= nowMs) return ignore("already over")
+        val raw = fields["targets"]?.asList.orEmpty()
+        if (raw.size > MAX_FOCUS_TARGETS) return ignore("too many targets")
+        val targets = raw.mapNotNull { v -> v.asMap?.let { target(it) } }
+        if (targets.isEmpty()) return ignore("no valid targets")
+        val template = fields["approvedProposalId"]?.asString.orEmpty()
+        if (template.isEmpty()) return ignore("no approved template")
+        return decided(CommandDecision.Apply(RemoteCommand.StartFocus(FocusWindowSpec(id, template, targets, start, end))))
+    }
+
+    /** A target this phone can enforce: a canonical domain, or a valid, blockable package name. */
+    fun target(map: Map<String, FsValue>): BlockTarget? {
+        val value = map["value"]?.asString ?: return null
+        return when (map["kind"]?.asString) {
+            "domain" -> if (Domain.normalize(value) == value) BlockTarget(BlockTarget.Kind.DOMAIN, value) else null
+            "app" -> if (PackageId.normalize(value) == value && PackageId.isBlockable(value)) BlockTarget(BlockTarget.Kind.APP, value) else null
+            else -> null
+        }
+    }
+}

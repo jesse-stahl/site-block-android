@@ -1,19 +1,24 @@
 package today.siteblock.core
 
+import today.siteblock.core.sync.CommandParser
+import today.siteblock.core.sync.FocusWindowSpec
+
 /** A weaken action waiting for the friction gate. */
 sealed interface PendingWeaken {
     data object TurnOff : PendingWeaken
     data class Remove(val itemId: String) : PendingWeaken
     data class PauseFilter(val duration: PauseDuration) : PendingWeaken
     data class Whitelist(val packageId: String, val label: String) : PendingWeaken
+    /** End a focus window from nell before its end. */
+    data class EndFocus(val windowId: String) : PendingWeaken
 }
 
 /**
  * All of SiteBlock's action rules in one place (the Android port of the Mac AppModel's logic).
  * Strengthen = instant. Weaken = request -> wait -> confirm window -> PIN -> completePending.
  * Not thread-safe: confine to one thread (the app uses the main thread). [bootCount] identifies
- * the current boot so timed filter pauses end on reboot. Every list change is passed to
- * [onChange] for persistence.
+ * the current boot so timed filter pauses and focus windows are judged per boot. Every list change is
+ * passed to [onChange] for persistence. `now` is monotonic ms; `wallNow` is wall-clock ms (focus windows).
  */
 class GateController(
     initial: BlockList,
@@ -28,8 +33,11 @@ class GateController(
 
     private var machine = machineFor(list.settings)
 
-    /** Timers can change only while blocking is off and no weaken is mid-countdown. */
-    val canChangeSettings: Boolean get() = !list.blockingOn && pending == null
+    /**
+     * Timers can change only while blocking is off, no focus window is listed (shortening the wait would cheapen
+     * ending one early) and no weaken is mid-countdown.
+     */
+    val canChangeSettings: Boolean get() = !list.blockingOn && list.focusWindows.isEmpty() && pending == null
 
     // ---- strengthen: instant ----
 
@@ -47,6 +55,17 @@ class GateController(
     fun resumeFilter(): Boolean = commitIf(if (list.filterPause == null) null else list.copy(filterPause = null))
 
     fun removeFromWhitelist(packageId: String): Boolean = commitIf(list.withoutWhitelisted(packageId))
+
+    /**
+     * Accept a focus window from nell. Strengthen: instant. True if it is (now) listed; false if it has no targets,
+     * isn't 0-12 hours long, is already over, or the list is full.
+     */
+    fun addFocusWindow(spec: FocusWindowSpec, now: Long, wallNow: Long): Boolean {
+        if (list.focusWindows.any { it.id == spec.id }) return true
+        val length = spec.endsAtMs - spec.startsAtMs
+        if (spec.targets.isEmpty() || length <= 0 || length > CommandParser.MAX_FOCUS_MS || spec.endsAtMs <= wallNow) return false
+        return commitIf(list.withFocus(FocusWindow.from(spec, wallNow, now, bootCount)))
+    }
 
     // ---- allowed only while off (blocking off already paid the gate) ----
 
@@ -74,17 +93,28 @@ class GateController(
         return begin(added?.let { PendingWeaken.Whitelist(it.packageId, it.label) }, now)
     }
 
+    /** Ending a focus window early is a weaken action: the same wait, confirm window and PIN. */
+    fun requestEndFocus(windowId: String, now: Long): Boolean =
+        begin(if (list.focusWindows.any { it.id == windowId }) PendingWeaken.EndFocus(windowId) else null, now)
+
     fun cancelPending() {
         pending = null
         machine.reset()
     }
 
-    /** Apply due transitions: drop a pending action whose window closed; clear an expired/stale filter pause. */
-    fun tick(now: Long) {
+    /**
+     * Apply due transitions: drop a pending action whose window closed; clear an expired/stale filter pause; and,
+     * given the wall clock, drop focus windows that are over (they end by themselves).
+     */
+    fun tick(now: Long, wallNow: Long = FocusWindow.NO_WALL_CLOCK) {
         machine.tick(now)
         if (pending != null && machine.state == FrictionState.Idle) pending = null
         if (list.filterPause != null && !EnforcementPolicy.isFilterPaused(list, now, bootCount)) {
             commit(list.copy(filterPause = null))
+        }
+        if (wallNow != FocusWindow.NO_WALL_CLOCK) {
+            val kept = list.focusWindows.filterNot { it.isOver(wallNow, now, bootCount) }
+            if (kept.size != list.focusWindows.size) commit(list.copy(focusWindows = kept))
         }
     }
 
@@ -113,11 +143,13 @@ class GateController(
                 list.copy(filterPause = FilterPause(expected.duration.millis?.let { now + it }, bootCount)),
             )
             is PendingWeaken.Whitelist -> list.withWhitelisted(expected.packageId, expected.label)?.let { commit(it) }
+            is PendingWeaken.EndFocus -> commit(list.copy(focusWindows = list.focusWindows.filterNot { it.id == expected.windowId }))
         }
         return true
     }
 
-    fun enforcement(now: Long): Enforcement = EnforcementPolicy.compute(list, now, bootCount)
+    fun enforcement(now: Long, wallNow: Long = FocusWindow.NO_WALL_CLOCK): Enforcement =
+        EnforcementPolicy.compute(list, now, bootCount, wallNow)
 
     private fun begin(action: PendingWeaken?, now: Long): Boolean {
         if (action == null || pending != null) return false
