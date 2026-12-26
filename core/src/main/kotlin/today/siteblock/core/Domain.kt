@@ -4,6 +4,28 @@ package today.siteblock.core
 object Domain {
 
     /**
+     * Hosts nell may never block remotely (add_block or a focus window), because the DNS filter would then cut off the
+     * sync itself (Firebase Auth and Firestore), Google Play services, or Android's connectivity check. A remote block
+     * equal to one of these, or a parent of one (googleapis.com covers firestore.googleapis.com), is acked "ignored".
+     * Blocks you add yourself keep the normal rules.
+     */
+    val remoteNeverBlock: Set<String> = setOf(
+        // Google APIs and static content (Firebase Auth: identitytoolkit, securetoken; Firestore).
+        "googleapis.com", "google.com", "gstatic.com", "googleusercontent.com",
+        "identitytoolkit.googleapis.com", "securetoken.googleapis.com", "firestore.googleapis.com",
+        "firebaseio.com", "firebaseapp.com",
+        // Android connectivity checks.
+        "connectivitycheck.gstatic.com", "connectivitycheck.android.com", "clients3.google.com", "clients1.google.com",
+        // Google Play services: push (FCM), check-in, Play Store.
+        "android.googleapis.com", "play.googleapis.com", "mtalk.google.com", "android.clients.google.com",
+        "play.google.com",
+    )
+
+    /** False if [host] (a canonical domain) equals, or is a parent of, any [remoteNeverBlock] host. */
+    fun isRemotelyBlockable(host: String): Boolean =
+        remoteNeverBlock.none { it == host || it.endsWith(".$host") }
+
+    /**
      * Normalize raw user input into a canonical bare host, or null if it is not a plausible
      * domain. Strips scheme, path/query/fragment, userinfo, port, one leading "www." and a
      * trailing dot, then lowercases and trims. Path is cut BEFORE userinfo so "x.com/@user"

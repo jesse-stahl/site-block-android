@@ -1,5 +1,8 @@
 package today.siteblock.android.ui
 
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import today.siteblock.core.BlockItem
 import today.siteblock.core.BlockList
@@ -26,7 +29,13 @@ object Format {
             if (pending.duration == PauseDuration.UNTIL_RESUMED) "Pause the web filter until you turn it back on"
             else "Pause the web filter for ${pending.duration.label}"
         is PendingWeaken.Whitelist -> "Let ${pending.label} skip the web filter"
+        is PendingWeaken.EndFocus -> "End a focus window early"
     }
+
+    private val clockFormat = DateTimeFormatter.ofPattern("EEE HH:mm", Locale.US)
+
+    /** Wall-clock ms → "Tue 14:30" in the phone's time zone. */
+    fun clock(wallMs: Long): String = clockFormat.withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(wallMs))
 
     fun summary(item: BlockItem): String {
         val parts = mutableListOf<String>()

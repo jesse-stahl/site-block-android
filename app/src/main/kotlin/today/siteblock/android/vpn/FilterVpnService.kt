@@ -151,8 +151,9 @@ class FilterVpnService : VpnService() {
         // IPv4/UDP, so DnsFilter drops them, exactly like TCP to the IPv4 provider addresses.
         builder.addAddress(TUN_ADDRESS_V6, 128)
         DohProviders.ipv6Addresses.forEach { builder.addRoute(it, 128) }
-        // Whitelisted apps stay on the real network (see WhitelistedApp).
-        exemptPackages.forEach { pkg ->
+        // Whitelisted apps stay on the real network (see WhitelistedApp). So does SiteBlock itself: it opens no web
+        // content, and its own lookups (nell sync: Firebase Auth and Firestore) must never hit a blocked name.
+        (exemptPackages + packageName).forEach { pkg ->
             try {
                 builder.addDisallowedApplication(pkg)
             } catch (e: PackageManager.NameNotFoundException) {

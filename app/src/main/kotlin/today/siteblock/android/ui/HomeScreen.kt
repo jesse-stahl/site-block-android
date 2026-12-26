@@ -45,6 +45,8 @@ class HomeActions(
     val openTimers: () -> Unit,
     val openSetup: () -> Unit,
     val openWhitelist: () -> Unit,
+    val requestEndFocus: (String) -> Unit,
+    val openSync: () -> Unit,
 )
 
 @Composable
@@ -69,6 +71,7 @@ fun HomeScreen(state: UiState, setupComplete: Boolean, actions: HomeActions) {
             item { Text(problem, color = MaterialTheme.colorScheme.error) }
         }
         item { StatusCard(state, actions) }
+        if (state.focusWindows.isNotEmpty()) item { FocusCard(state, actions) }
         state.pending?.let { pending -> item { PendingCard(state, pending, actions) } }
         if (state.enforcement.filterActive || state.enforcement.filterPaused) {
             item { FilterCard(state, actions) }
@@ -81,8 +84,12 @@ fun HomeScreen(state: UiState, setupComplete: Boolean, actions: HomeActions) {
             }
         }
         item {
-            OutlinedButton(onClick = actions.openWhitelist) {
-                Text("Whitelist (${state.list.whitelist.size})")
+            // Its own row: four buttons don't fit beside Add/Timers/Setup on a narrow phone.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = actions.openWhitelist) {
+                    Text("Whitelist (${state.list.whitelist.size})")
+                }
+                OutlinedButton(onClick = actions.openSync) { Text("nell sync") }
             }
         }
         if (state.list.items.isEmpty()) {
@@ -100,7 +107,7 @@ private fun StatusCard(state: UiState, actions: HomeActions) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 when {
-                    !on -> "Blocking is OFF"
+                    !on -> if (state.enforcement.focusActive) "Blocking is OFF (a focus window is on)" else "Blocking is OFF"
                     gaps.isEmpty() -> "Blocking is ON"
                     else -> "Blocking is ON, but not fully working"
                 },
@@ -113,6 +120,30 @@ private fun StatusCard(state: UiState, actions: HomeActions) {
             } else {
                 OutlinedButton(onClick = actions.requestTurnOff, enabled = state.pending == null) { Text("Turn blocking OFF…") }
             }
+        }
+    }
+}
+
+@Composable
+private fun FocusCard(state: UiState, actions: HomeActions) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Focus windows from nell", style = MaterialTheme.typography.titleMedium)
+            state.focusWindows.forEach { window ->
+                val active = window.id in state.activeFocusIds
+                val left = Format.duration(state.focusRemainingMs[window.id] ?: 0)
+                Text(
+                    (if (active) "On now, $left left" else "Starts in $left (${Format.clock(window.startsAtMs)} to ${Format.clock(window.endsAtMs)})") +
+                        ": " + window.targets.joinToString(", ") { it.value },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                TextButton(onClick = { actions.requestEndFocus(window.id) }, enabled = state.pending == null) { Text("End early…") }
+            }
+            Text(
+                "Each window ends by itself after its full length. Changing the clock or restarting the phone can't end it " +
+                    "sooner. Ending one early takes the wait and your PIN.",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }
